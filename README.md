@@ -63,7 +63,7 @@ registers it and asks macOS for notification permission. The installed plugin al
 `app/install.sh` inside Claude Code's plugin folder, but its exact location depends on your Claude Code
 version, so cloning is the reliable route. You can also ask Claude to "set up Belltower":
 the bundled skill finds the script and walks you through it. You build the app yourself from the
-source in this repository; no binaries are distributed.
+source in this repository; no compiled app is distributed.
 
 ### Permissions, step by step
 
