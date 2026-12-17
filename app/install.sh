@@ -73,6 +73,8 @@ echo "Building $APP_NAME ..."
 mkdir -p "$APP/Contents/MacOS"
 cp "$HERE/Info.plist" "$APP/Contents/Info.plist"
 swiftc -O -o "$APP/Contents/MacOS/$EXECUTABLE" "$HERE/main.swift"
+mkdir -p "$APP/Contents/Resources"
+cp "$HERE/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 codesign --force -s - "$APP"
 
 if [[ "$mode" == "build" ]]; then
