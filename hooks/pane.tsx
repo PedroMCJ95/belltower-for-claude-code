@@ -1,11 +1,11 @@
 // The settings pane (/belltower settings): status, controls, phone connection with
 // a QR code. Settings live in $.store (shared by all sessions) and are changed
-// through the same helpers as /belltower; secrets go through $.config.set.
+// through the same helpers as /belltower; secrets are saved with the CLI (see phone.ts saveSecrets).
 import type { Register } from 'claude-code'
 import { t } from './i18n'
-import { applyServer, bumpEpoch, clearPendingServer, findSecretRow, hostOf, listConfigRows, pendingServer, pendingServerInfo, PENDING_TTL_MS, setSecret, type PhoneSecrets } from './phone'
+import { applyServer, bumpEpoch, clearPendingServer, effectiveFor, hostOf, pendingServer, pendingServerInfo, PENDING_TTL_MS, retieSecrets, saveSecrets, writeTopicHost, type SecretsCtx } from './phone'
 import { encodeQr, toHalfBlocks } from './qr'
-import { appExecutable, appInstalled, buildStatusText, installApp, readMuteFile, runCommand } from './register'
+import { appExecutable, appInstalled, buildStatusText, installApp, readMuteFile, runCommand, syncPhoneSecrets } from './register'
 import { clean } from './sanitize'
 import { EVENT_KEYS, isHttpUrl, loadSettings, patchSettings, type EventKey, type Settings } from './settings'
 
@@ -13,11 +13,10 @@ export const PANE_ID = 'belltower-settings'
 const UI_KEY = 'pane-ui'
 const QUIET_PRESETS: readonly (readonly [string, string])[] = [['22:00', '08:00'], ['23:00', '07:00'], ['00:00', '09:00']]
 const TTLS: readonly number[] = [0, 15, 30, 60, 240]
-const SECRET_FIELDS = ['ntfyTopic', 'ntfyToken', 'telegramBotToken', 'telegramChatId'] as const
-const PLAIN_SECRET = /^[A-Za-z0-9:_@-]*$/ // a masked value from the settings list never matches
 
-// manualTopic: a topic made here that /config could not take; it lives in memory only until the person pastes it into /config.
-export type PaneCtx = { S: any; secrets: PhoneSecrets; epoch?: string; manualTopic?: string }
+// secrets: what this session loaded (options) plus what it saved since. unsaved: a topic made here that the
+// CLI could not store; it lives in memory only until the person runs /plugin configure.
+export type PaneCtx = { S: any } & SecretsCtx
 type UiState = { reveal: boolean; revealAt: number; note: string; perm: string }
 const REVEAL_MS = 30_000 // the topic and the QR hide themselves after this long
 
@@ -110,39 +109,6 @@ async function act($: any, run: () => Promise<string | void>): Promise<void> {
   }
 }
 
-// Picks up values changed in /config without a reload. A masked value is ignored. Returns true when
-// a value differs from what this session had cached.
-export async function refreshSecrets($: any, ctx: PaneCtx): Promise<boolean> {
-  let changed = false
-  try {
-    const rows = await listConfigRows($)
-    for (const f of SECRET_FIELDS) {
-      const row = findSecretRow(rows, $.plugin.name, f)
-      if (row && typeof row.value === 'string' && PLAIN_SECRET.test(row.value.trim())) {
-        const v = row.value.trim()
-        if (v === '') continue // /config may list a sensitive row empty or masked: never wipe the cached value with it
-        if (ctx.secrets[f] !== v) {
-          ctx.secrets[f] = v
-          changed = true
-        }
-        if (f === 'ntfyTopic' && ctx.manualTopic !== undefined && v === ctx.manualTopic) delete ctx.manualTopic
-      }
-    }
-  } catch {
-    // keep what the session started with
-  }
-  return changed
-}
-
-// The pane picks up a topic or token changed in /config (ntfy or Telegram): when it differs from what
-// this session had, the other open sessions must reload theirs too.
-async function refreshAndAnnounce($: any, ctx: PaneCtx): Promise<void> {
-  if (await refreshSecrets($, ctx)) {
-    const n = await bumpEpoch($)
-    if (n !== null) ctx.epoch = n
-  }
-}
-
 async function checkPermission($: any, ctx: PaneCtx): Promise<string> {
   try {
     if (!(await appInstalled($, ctx.S.home))) return ''
@@ -158,30 +124,39 @@ async function connectPhone($: any, ctx: PaneCtx): Promise<string> {
   const st = await loadSettings($)
   const l = st.language
   if (st.phone.server === '') return t(l, 'serverFirst')
+  const host = hostOf(st.phone.server)
   const topic = newTopic()
-  const r = await setSecret($, 'ntfyTopic', topic)
-  if (!r.ok) {
-    if (r.locked) return t(l, 'connectFail', { why: r.why })
-    // /config would not take it from a plugin (or the row is not there): the pane shows the topic once
-    // (masked unless Reveal) and says which /config row to paste it into. Memory only, never the store.
-    ctx.manualTopic = topic
-    await patchUi($, { reveal: false, revealAt: 0 })
-    return t(l, 'connectManual', { why: r.why, row: r.label })
-  }
-  delete ctx.manualTopic
-  ctx.secrets.ntfyTopic = topic
-  // A new topic (the remedy for a leaked one) must reach every open session: they drop the old one.
+  // First move the epoch: every other open session drops the topic it loaded before the new one exists.
   const n = await bumpEpoch($)
-  if (n !== null) ctx.epoch = n
+  if (n === null) return t(l, 'connectFail', { why: t(l, 'whyEpoch') })
+  ctx.epoch = n
+  const r = await saveSecrets($, { ntfyTopic: topic })
+  // A session that started while the save ran loaded the old topic: move the epoch again so it drops it too.
+  const n2 = await bumpEpoch($)
+  if (n2 !== null) ctx.epoch = n2
+  ctx.secrets.ntfyTopic = topic
+  ctx.dropped = false
   await patchSettings($, { phone: { enabled: true, channel: 'ntfy' } })
-  await revealNow($)
-  return t(l, 'connected')
+  if (r.ok) {
+    // Saved for good: the stored host now says which server this topic was made for.
+    if (await writeTopicHost($, host)) delete ctx.topicHost
+    else ctx.topicHost = host
+    ctx.unsaved = false
+    await revealNow($)
+    return t(l, 'connected')
+  }
+  // Not stored: this session uses it from memory (tied to this host); the stored topic and host stay as
+  // they were, so a restart goes back to the stored topic until the person saves this one.
+  ctx.topicHost = host
+  ctx.unsaved = true
+  await patchUi($, { reveal: false, revealAt: 0 })
+  return t(l, 'connectManual', { why: r.why, label: r.label, cmd: `/plugin configure ${r.id ?? 'belltower'}` })
 }
 
 // Opens the pane; false where no surface places panes (the caller then answers with text).
 export async function openPane($: any, ctx: PaneCtx): Promise<boolean> {
   try {
-    await refreshAndAnnounce($, ctx)
+    await syncPhoneSecrets($, ctx)
     const s = await loadSettings($)
     await patchUi($, { reveal: false, revealAt: 0, note: '', perm: await checkPermission($, ctx) })
     const r: any = await $.ui.open({ id: PANE_ID, title: t(s.language, 'paneTitle'), focus: true, closeOnEscape: true })
@@ -211,7 +186,7 @@ function row(Box: any, Button: any, items: Item[]): any {
 export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($: any, e: any) => {
     const { Box, Text, Button } = $.ui.resolve(e)
-    await refreshAndAnnounce($, ctx)
+    await syncPhoneSecrets($, ctx)
     const s = await loadSettings($)
     const ui = await loadUi($)
     const pendingInfo = await pendingServerInfo($)
@@ -222,6 +197,7 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
     const installed = await appInstalled($, home)
     const status = (await buildStatusText($, s, now, home, await readMuteFile($, ctx.S, now))).split('\n').slice(0, -1)
     const sec = ctx.secrets
+    const eff = await effectiveFor($, ctx, s)
     const cmd = (args: string): (() => Promise<void>) => () => act($, () => runCommand($, ctx, args, true))
     const set = (patch: any): (() => Promise<void>) => () => act($, async () => void (await patchSettings($, patch)))
 
@@ -253,7 +229,9 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
       { key: 'clear', label: t(l, 'btnClear'), press: cmd('clear') },
     ]
 
-    const topic = sec.ntfyTopic || ctx.manualTopic || ''
+    const topic = eff.ntfyTopic ?? ''
+    const staleTopic = !!sec.ntfyTopic && topic === ''
+    const staleToken = !!sec.ntfyToken && !eff.ntfyToken
     const urls = subscribeUrls(s.phone.server, topic)
     const qr = ui.reveal && urls !== null ? encodeQr(urls.http) : null
     const phone: Item[] = [
@@ -267,19 +245,22 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
       { key: 'phone-test', label: t(l, 'btnPhoneTest'), press: cmd('phone test') },
     ]
     const serverChoice: Item[] = [
-      { key: 'server-public', label: t(l, 'btnUsePublicNtfy'), press: () => act($, async () => ((await applyServer($, ctx.secrets, 'https://ntfy.sh')) ? t(l, 'publicServerSet') : t(l, 'serverApplyFail'))) },
+      { key: 'server-public', label: t(l, 'btnUsePublicNtfy'), press: () => act($, async () => ((await applyServer($, ctx, 'https://ntfy.sh')) ? t(l, 'publicServerSet') : t(l, 'serverApplyFail'))) },
       { key: 'server-own', label: t(l, 'btnUseOwnNtfy'), press: () => act($, async () => t(l, 'ownServerHelp')) },
     ]
     const serverChange: Item[] = [
-      { key: 'server-change', label: t(l, 'btnChangeServer'), press: () => act($, async () => ((await applyServer($, ctx.secrets, '')) ? t(l, 'serverCleared') : t(l, 'serverApplyFail'))) },
+      { key: 'server-change', label: t(l, 'btnChangeServer'), press: () => act($, async () => ((await applyServer($, ctx, '')) ? t(l, 'serverCleared') : t(l, 'serverApplyFail'))) },
     ]
     const pendingItems: Item[] = [
       { key: 'server-confirm', label: t(l, 'btnConfirmServer'), press: () => act($, async () => {
         // Applies exactly what the pane showed, and only while that is still what is staged (and fresh).
         if (pending === '' || (await pendingServer($)) !== pending) return t(l, 'serverChanged')
-        return (await applyServer($, ctx.secrets, pending)) ? t(l, 'serverConfirmed', { v: pending }) : t(l, 'serverApplyFail')
+        return (await applyServer($, ctx, pending)) ? t(l, 'serverConfirmed', { v: pending }) : t(l, 'serverApplyFail')
       }) },
       { key: 'server-cancel', label: t(l, 'btnCancelServer'), press: () => act($, async () => { await clearPendingServer($); return t(l, 'serverCancelled') }) },
+    ]
+    const retie: Item[] = [
+      { key: 'phone-retie', label: t(l, 'btnRetie', { h: hostOf(s.phone.server) }), press: () => act($, async () => ((await retieSecrets($, ctx, s.phone.server)) ? t(l, 'retied', { h: hostOf(s.phone.server) }) : t(l, 'serverApplyFail'))) },
     ]
     const ntfy: Item[] = [
       { key: 'phone-connect', label: t(l, topic === '' ? 'btnConnect' : 'btnReconnect'), press: () => act($, () => connectPhone($, ctx)) },
@@ -345,7 +326,11 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
               {row(Box, Button, serverChange)}
               <Text>{topic === '' ? t(l, 'topicNone') : t(l, 'topicLine', { v: ui.reveal ? topic : maskSecret(topic) })}</Text>
               {row(Box, Button, ntfy)}
-              {ctx.manualTopic !== undefined && !sec.ntfyTopic && <Text>{t(l, 'topicManualHint')}</Text>}
+              {ctx.unsaved === true && topic !== '' && <Text>{t(l, 'topicManualHint', { cmd: '/plugin configure belltower' })}</Text>}
+              {staleTopic && <Text>{t(l, 'topicStale')}</Text>}
+              {staleToken && <Text>{t(l, 'tokenStale')}</Text>}
+              {(staleTopic || staleToken) && row(Box, Button, retie)}
+              {topic === '' && !staleTopic && ctx.dropped === true && <Text>{t(l, 'topicElsewhere')}</Text>}
               {topic !== '' && !ui.reveal && <Text dimColor>{t(l, 'subscribeHidden')}</Text>}
               {ui.reveal && urls !== null && (
                 <Box flexDirection="column">

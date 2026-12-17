@@ -81,8 +81,8 @@ export async function sendPhone($: any, s: Pick<Settings, 'phone'>, sec: PhoneSe
 
 export const PENDING_SERVER_KEY = 'pending-server'
 export const PENDING_TTL_MS = 10 * 60_000
-// A nonce in the shared store that changes whenever the server (host) changes. Every session
-// compares it before sending and drops the topic and token it cached if it moved.
+// A nonce in the shared store that changes whenever the server (host) changes or a new topic is made.
+// Every session compares it before sending and drops the topic and token it loaded if it moved.
 export const EPOCH_KEY = 'phone-epoch'
 
 export const hostOf = (server: string): string => {
@@ -121,8 +121,9 @@ export async function clearPendingServer($: any): Promise<void> {
   }
 }
 
-// Moves the shared epoch: every other open session then drops the topic and the token it cached and
-// reads the current ones before its next send. Returns the new value, or null when it could not be set.
+// Moves the shared epoch: every other open session then drops the topic and the token it loaded (it
+// cannot read a new one: secrets reach a session only when it starts) and sends nothing to ntfy until
+// it is restarted. Returns the new value, or null when it could not be set.
 export async function bumpEpoch($: any): Promise<string | null> {
   try {
     const nonce = `${await $.clock.now()}-${Math.random().toString(36).slice(2)}`
@@ -142,80 +143,171 @@ export async function phoneEpoch($: any): Promise<string> {
   }
 }
 
-// ---- the plugin's /config rows (secrets) --------------------------------------
-// A plugin's userConfig field is a /config row keyed `<owner>.<field>`. The owner is the loader's id for
-// the plugin (`<name>@<marketplace>` when installed, `<name>@inline` by --plugin-dir), not always the bare
-// manifest name, so the key is never built by hand: it is looked up in $.config.list().
+// ---- secrets ------------------------------------------------------------------
+// A userConfig field marked sensitive has NO /config row, so $.config can neither read nor write it.
+// Secrets reach this module only as `options` when it loads. They are written with the CLI
+// (`claude plugin configure <id> --values-stdin`, the value on stdin, never in argv), and the session
+// that saved one keeps it in memory (ctx.secrets) as an override until it restarts.
 export type SecretField = 'ntfyTopic' | 'ntfyToken' | 'telegramBotToken' | 'telegramChatId'
-export type SecretSet = { ok: true } | { ok: false; why: string; locked: boolean; label: string }
+export type SecretsCtx = { secrets: PhoneSecrets; epoch?: string; topicHost?: string; unsaved?: boolean; dropped?: boolean }
+export type SecretSave = { ok: true; id: string } | { ok: false; why: string; id: string | null; label: string }
 
-// One list() per operation: callers that touch several fields fetch the rows once and pass them in.
-export async function listConfigRows($: any): Promise<any[]> {
-  try {
-    const rows: any = await $.config.list()
-    return Array.isArray(rows) ? rows : []
-  } catch {
-    return []
-  }
+const FIELD_LABEL: Record<SecretField, string> = {
+  ntfyTopic: 'ntfy topic',
+  ntfyToken: 'ntfy access token',
+  telegramBotToken: 'Telegram bot token',
+  telegramChatId: 'Telegram chat id',
 }
+const PLUGIN_ID_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const CLI_TIMEOUT_MS = 20_000
+const noSlash = (p: string): string => p.replace(/\/+$/, '')
 
-// The row of `field` owned by this plugin, or undefined. Matches the owner part of the key (before
-// `.field`) or the row's provider against the bare name, `<name>@<anything>`.
-export function findSecretRow(rows: any[], pluginName: string, field: string): any | undefined {
-  const owns = (id: unknown): boolean => typeof id === 'string' && (id === pluginName || id.startsWith(`${pluginName}@`))
-  const suffix = `.${field}`
-  const mine = rows.filter(r => typeof r?.key === 'string' && r.key.endsWith(suffix))
-  return (
-    mine.find(r => owns(r.key.slice(0, -suffix.length))) ??
-    mine.find(r => owns(r?.provider?.plugin))
-  )
-}
-
-// The message of a thrown value, with the secret removed and anything secret-looking masked.
-export function errorWhy(e: unknown, secret = ''): string {
+// The message of a thrown value, with every secret removed and anything secret-looking masked.
+export function errorWhy(e: unknown, ...secrets: string[]): string {
   let m = e instanceof Error ? e.message : typeof e === 'string' ? e : ''
-  if (secret !== '') m = m.split(secret).join('')
+  for (const x of secrets) if (x !== '') m = m.split(x).join('')
   m = clean(m, 120).trim()
   return m === '' ? 'unknown error' : m
 }
 
-// Writes one secret through $.config.set on the row found in the list. Never throws; the reason never
-// contains the value.
-export async function setSecret($: any, field: SecretField, value: string, rows?: any[]): Promise<SecretSet> {
-  const row = findSecretRow(rows ?? (await listConfigRows($)), $.plugin.name, field)
-  const label = typeof row?.label === 'string' && row.label !== '' ? row.label : field
-  if (row === undefined) return { ok: false, why: `no /config row for ${field} (is the plugin enabled?)`, locked: false, label }
-  if (row.isLocked === true) return { ok: false, why: 'locked by policy', locked: true, label }
+// The full `<name>@<marketplace>` id the CLI knows this plugin by: the entry of `claude plugin list --json`
+// whose installPath is this plugin's root (or contains it). null when it cannot be told (a --plugin-dir
+// load, no `claude` on the PATH, a truncated or unreadable answer).
+export async function ownPluginId($: any): Promise<string | null> {
   try {
-    const r: any = await $.config.set({ key: row.key, value })
-    if (r?.deny !== undefined) return { ok: false, why: errorWhy(String(r.deny), value), locked: false, label }
-    return { ok: true }
-  } catch (e) {
-    return { ok: false, why: errorWhy(e, value), locked: false, label }
+    const r: any = await $.process.run(['claude', 'plugin', 'list', '--json'], { timeoutMs: CLI_TIMEOUT_MS })
+    if (r?.exitCode !== 0 || r?.isStdoutTruncated === true) return null
+    const list: unknown = JSON.parse(String(r.stdout ?? ''))
+    const root = noSlash(String($.plugin.root ?? ''))
+    if (!Array.isArray(list) || root === '') return null
+    for (const x of list as any[]) {
+      if (typeof x?.id !== 'string' || typeof x?.installPath !== 'string') continue
+      const ip = noSlash(x.installPath)
+      if (ip !== '' && (ip === root || root.startsWith(`${ip}/`)) && PLUGIN_ID_OK.test(x.id)) return x.id
+    }
+    return null
+  } catch {
+    return null
   }
 }
 
-// Sets the server. When the host changes away from a previous host, the stored ntfy topic and token
-// are cleared (they were made for the old host and must never reach the new one). If either cannot be
-// cleared, or the new server cannot be saved, the server is NOT changed and false is returned. On success the epoch moves (before the
-// server does), so other sessions drop the secrets they cached. The first server ever chosen (there
-// was none before) keeps a topic or token already entered at install time: nothing ever left the
-// machine, so there is nothing to protect yet.
-export async function applyServer($: any, secrets: PhoneSecrets, server: string): Promise<boolean> {
+// Stores the non-empty values in the plugin's secure options through the CLI. The values travel on stdin
+// only; nothing returned or thrown contains them. A value can be replaced but never cleared this way
+// (an empty string is ignored by the CLI). On failure the caller keeps the value in memory and tells the
+// person to run `/plugin configure`; `id` is then null when this plugin's id could not be resolved.
+export async function saveSecrets($: any, values: Partial<Record<SecretField, string>>): Promise<SecretSave> {
+  const entries = (Object.entries(values) as [SecretField, unknown][]).filter(([, v]) => typeof v === 'string' && v !== '') as [SecretField, string][]
+  const secrets = entries.map(([, v]) => v)
+  const label = entries.map(([f]) => FIELD_LABEL[f]).join(', ')
+  const id = await ownPluginId($)
+  const fail = (why: string): SecretSave => ({ ok: false, why: errorWhy(why, ...secrets), id, label })
+  if (entries.length === 0) return fail('nothing to save')
+  if (id === null) return fail('plugin id not found (folder load, or no claude command on the PATH)')
+  try {
+    const r: any = await $.process.run(['claude', 'plugin', 'configure', id, '--values-stdin'], {
+      stdin: JSON.stringify(Object.fromEntries(entries)),
+      timeoutMs: CLI_TIMEOUT_MS,
+    })
+    const out = String(r?.stdout ?? '')
+    if (r?.exitCode === 0 && /saved|no configuration changes/i.test(out)) return { ok: true, id }
+    const err = String(r?.stderr ?? '').trim().split('\n')[0] ?? ''
+    return fail(err !== '' ? err : `the configure command failed (exit ${String(r?.exitCode)})`)
+  } catch (e) {
+    return fail(errorWhy(e, ...secrets))
+  }
+}
+
+// ---- which server a stored secret belongs to ------------------------------------
+// A stored secret cannot be cleared, so each one is tied (non-secret host in $.store) to the server it
+// was made for and ignored for any other. The topic is rebound by Connect (a fresh one); the token never
+// is, so after a host change it stays ignored. A host never recorded counts as unbound and is bound the
+// first time a server is chosen or changed (see applyServer).
+export const TOPIC_HOST_KEY = 'topic-host'
+export const TOKEN_HOST_KEY = 'token-host'
+export type Bindings = { topic?: string; token?: string }
+
+export async function readBindings($: any): Promise<Bindings> {
+  const get = async (k: string): Promise<string | undefined> => {
+    try {
+      const v: unknown = await $.store.get(k)
+      return typeof v === 'string' && v !== '' ? v : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return { topic: await get(TOPIC_HOST_KEY), token: await get(TOKEN_HOST_KEY) }
+}
+
+export async function writeTopicHost($: any, host: string): Promise<boolean> {
+  try {
+    await $.store.set(TOPIC_HOST_KEY, host)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// The ntfy topic and token usable for the current server: the ones made for another host are blanked.
+export function effectiveSecrets(sec: PhoneSecrets, s: Pick<Settings, 'phone'>, b: Bindings): PhoneSecrets {
+  const host = hostOf(s.phone.server)
+  const ok = (bound?: string): boolean => bound === undefined || bound === host
+  return { ...sec, ntfyTopic: ok(b.topic) ? sec.ntfyTopic : '', ntfyToken: ok(b.token) ? sec.ntfyToken : '' }
+}
+
+// The one place that decides which secrets a send, a test or the pane may use: what the session holds
+// (options at load, or what it saved since), filtered by the server it was made for.
+export async function effectiveFor($: any, ctx: Pick<SecretsCtx, 'secrets' | 'topicHost'>, s: Pick<Settings, 'phone'>): Promise<PhoneSecrets> {
+  const b = await readBindings($)
+  if (ctx.topicHost !== undefined) b.topic = ctx.topicHost
+  return effectiveSecrets(ctx.secrets, s, b)
+}
+
+// Sets the server. Stored secrets cannot be cleared, so a host change ties the ones that were never tied
+// to the host they were used with (they are then ignored for the new one), and the first server ever chosen
+// ties a topic or token entered at install time to itself. Order: bind, save the setting, then move the
+// epoch (other sessions then drop what they loaded; the bindings already keep it from reaching the new
+// host, so a failed bump is not fatal). If binding or saving fails the server is NOT changed and false is
+// returned. The session's own epoch follows its own bump.
+export async function applyServer($: any, ctx: Partial<SecretsCtx>, server: string): Promise<boolean> {
   const current = (await $.store.get('settings').catch(() => undefined)) as { phone?: { server?: unknown } } | undefined
   const before = typeof current?.phone?.server === 'string' ? hostOf(current.phone.server) : ''
-  if (before !== '' && before !== hostOf(server)) {
-    let ok = true
-    const rows = await listConfigRows($)
-    for (const f of ['ntfyTopic', 'ntfyToken'] as const) {
-      if ((await setSecret($, f, '', rows)).ok) secrets[f] = ''
-      else ok = false
+  const after = hostOf(server)
+  const bound = await readBindings($)
+  const host = before !== '' ? before : after
+  if (host !== '') {
+    try {
+      if (bound.topic === undefined) await $.store.set(TOPIC_HOST_KEY, host)
+      if (bound.token === undefined) await $.store.set(TOKEN_HOST_KEY, host)
+    } catch {
+      return false
     }
-    if (!ok) return false
-    if ((await bumpEpoch($)) === null) return false
   }
   // If the setting cannot be saved the server did not change: say so (the staged address stays for a retry).
   if (!(await patchSettingsChecked($, { phone: { server } }))) return false
   await clearPendingServer($)
+  if (before !== '' && before !== after) {
+    const n = await bumpEpoch($)
+    if (n !== null) ctx.epoch = n
+  }
+  return true
+}
+
+// The person's decision that the secrets saved in the plugin options are for the server now in use (for
+// example a token for a protected server, or a topic pasted by hand after a host change). Ties both to this
+// host. The epoch moves first, so other open sessions drop what they loaded instead of starting to use it
+// on this host; false (nothing changed) when that or the binding cannot be written.
+export async function retieSecrets($: any, ctx: Partial<SecretsCtx>, server: string): Promise<boolean> {
+  const host = hostOf(server)
+  if (host === '') return false
+  const n = await bumpEpoch($)
+  if (n === null) return false
+  ctx.epoch = n
+  try {
+    await $.store.set(TOPIC_HOST_KEY, host)
+    await $.store.set(TOKEN_HOST_KEY, host)
+  } catch {
+    return false
+  }
+  delete ctx.topicHost
   return true
 }

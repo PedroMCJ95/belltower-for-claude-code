@@ -496,44 +496,66 @@ test('parseMuteDuration caps every mute at 24 hours', () => {
   expect(parseMuteDuration('tomorrow', now)).toBe(now + 86_400_000) // 08:00 tomorrow is 31 h away: clamped
 })
 
-// A realistic /config row of an installed plugin (key <name>@<marketplace>.<field>).
-const cfgRow = (f: string, value: string): any => ({ key: `belltower@belltower-marketplace.${f}`, label: f, kind: 'text', value, provider: { plugin: 'belltower', tier: 'user' }, isLocked: false })
-
-test('a topic or token changed by another session reaches this one (two sessions, shared epoch)', { options: OPTS }, async ($: any, on) => {
+// Secrets reach a session only at load, so a session cannot read a topic another session made. The shared
+// epoch tells it to drop the one it loaded and to send nothing to ntfy until it is restarted.
+test('a topic made by another session: this one drops its loaded topic and sends nothing until restart (shared epoch)', { options: OPTS }, async ($: any, on) => {
   const w = world(on, { settings: { phone: { enabled: true, server: 'https://ntfy.sh', events: ['done'] } } })
-  const NEW_TOPIC = 'rotated-' + 'q'.repeat(12)
-  let listed = false
-  on('config.list', () => ({ value: listed ? [cfgRow('ntfyTopic', NEW_TOPIC), cfgRow('ntfyToken', '')] : [] }))
   await start($)
   await $.turn.complete(fin('First one'))
   await settle(w)
   expect(w.fetches.map(f => f.url)).toEqual([`https://ntfy.sh/${TOPIC}`])
-  // "New topic" in the other session: it writes the new topic into the options and moves the epoch
-  listed = true
+  // "New topic" in the other session moves the epoch
   w.store.set('phone-epoch', 'other-session-new-topic')
   await $.turn.complete(fin('Second one'))
   await settle(w)
-  // this session dropped the old topic and picked the new one before sending
-  expect(w.fetches.map(f => f.url)).toEqual([`https://ntfy.sh/${TOPIC}`, `https://ntfy.sh/${NEW_TOPIC}`])
+  expect(w.fetches.length).toBe(1)
+  expect(posts(w).length).toBe(2) // local notifications are unaffected
   // phone pushes never follow redirects
   expect(w.fetches.every(f => f.init?.redirect === 'manual')).toBe(true)
 })
 
 test('the settings are read again after the sync: a server changed meanwhile gets no old topic', { options: OPTS }, async ($: any, on) => {
   const w = world(on, { settings: { phone: { enabled: true, server: 'https://ntfy.sh', events: ['done'] } } })
-  let listed = false
-  on('config.list', () => ({ value: listed ? [cfgRow('ntfyTopic', '')] : [] }))
   await start($)
   await $.turn.complete(fin('First one'))
   await settle(w)
   expect(w.fetches.length).toBe(1)
-  // the other session switches host: epoch moves, server changes, topic and token are cleared
-  listed = true
+  // the other session switches host: it ties the topic to the old host, moves the epoch and changes the server
+  w.store.set('topic-host', 'ntfy.sh')
   w.store.set('phone-epoch', 'host-change')
   w.store.set('settings', { phone: { enabled: true, server: 'https://ntfy.example', events: ['done'] } })
   await $.turn.complete(fin('Second one'))
   await settle(w)
   expect(w.fetches.length).toBe(1)
+})
+
+test('a topic and token tied to another host are never sent to this one, even if no epoch moved; back on their host they work again', { options: { ...OPTS, ntfyToken: 'tk_' + 'a'.repeat(10) } }, async ($: any, on) => {
+  const w = world(on, { settings: { phone: { enabled: true, server: 'https://ntfy.example', events: ['done'] } } })
+  w.store.set('topic-host', 'ntfy.sh')
+  w.store.set('token-host', 'ntfy.sh')
+  await start($)
+  await $.turn.complete(fin('Nothing to the wrong host'))
+  await settle(w)
+  expect(w.fetches.length).toBe(0)
+  const run = runAs($, 'composer')
+  expect(await run('phone test')).toContain('Phone test failed')
+  expect(w.fetches.length).toBe(0)
+  // the topic was made for ntfy.example but the token was not: only the topic goes, without Authorization
+  w.store.set('topic-host', 'ntfy.example')
+  await $.turn.complete(fin('Topic only'))
+  await settle(w)
+  expect(w.fetches.map(f => f.url)).toEqual([`https://ntfy.example/${TOPIC}`])
+  expect(w.fetches[0]!.init.headers.Authorization).toBeUndefined()
+  // both tied to the current host: the token goes too
+  w.store.set('token-host', 'ntfy.example')
+  await $.turn.complete(fin('Both'))
+  await settle(w)
+  expect(w.fetches[1]!.init.headers.Authorization).toBe('Bearer tk_aaaaaaaaaa')
+  // turning phone push off stops everything
+  w.store.set('settings', { phone: { enabled: false, server: 'https://ntfy.example', events: ['done'] } })
+  await $.turn.complete(fin('Off'))
+  await settle(w)
+  expect(w.fetches.length).toBe(2)
 })
 
 test('/belltower test: the phone push only happens when the person typed it', { options: OPTS }, async ($: any, on) => {

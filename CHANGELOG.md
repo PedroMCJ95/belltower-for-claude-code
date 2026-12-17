@@ -4,14 +4,6 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
-
-### Fixed
-- Connect phone (ntfy) failed with "error" when installed from a marketplace: the /config row key
-  is not always `belltower.<field>`. The key is now found in `$.config.list()` (every read and write
-  site), and a failure shows the real reason. If /config will not take the topic from the plugin, the
-  pane keeps it in memory (masked until Reveal) and names the row to paste it into.
-
 ## [1.0.0] - 2026-12-17
 
 First public release.
@@ -49,17 +41,28 @@ First public release.
   A topic or token entered at install time is only sent to a server the person picked explicitly.
 - Changing the ntfy server is a two-step action: the command only stages the address
   (it expires after 10 minutes) and the settings pane applies exactly the address it
-  showed. A host change clears the saved topic and token first; if that fails the server
-  is left as it was. Other open sessions drop the topic and token they had cached.
+  showed. Stored secrets cannot be cleared, so each one is tied to the server it was made for
+  (a non-secret host kept in the plugin store) and ignored for any other host, including after
+  `phone server none`; if that cannot be recorded or the setting cannot be saved, the server is left
+  as it was. Other open sessions drop the topic and token they loaded.
 - `off`, `install-app`, `uninstall-app` and all `phone` commands only run when the
   person types them (or presses the pane button), never on behalf of the model or
   another session.
 - The sanitizer also masks `pass=`/`key=`/`auth=` style values, `--pass`/`--key`
   flags, `curl -u`, Azure account keys and `Authorization:` headers of any scheme.
-- Creating a new topic (the remedy when a topic leaks) or changing a topic or token moves the
-  shared epoch, so every other open session drops the secrets it cached and reloads them (and
-  the settings) before its next send. First choice of a server keeps a topic or token entered at
-  install time; only a change away from an earlier host clears them (`phone server none` too).
+- Secrets (ntfy topic and token, Telegram bot token and chat id) are plugin options marked sensitive,
+  which have no `/config` row. They reach a session only when it starts. Connect phone saves the new
+  topic with `claude plugin configure <id> --values-stdin` (the value on stdin only, never in an argument),
+  resolving the plugin's own id from `claude plugin list --json`; the session that saved it uses it at
+  once, the others after a restart. If the CLI cannot be used (a `--plugin-dir` load, no `claude` on the
+  PATH, a failure) the topic stays in memory for that session, masked until Reveal, and the pane names the
+  `/plugin configure` command and the field to paste it in. A stored secret cannot be cleared: remove all of
+  them with `claude plugin uninstall belltower@belltower`.
+- Creating a new topic (the remedy when a topic leaks) or changing the server moves the shared epoch, so
+  every other open session drops the topic and token it loaded and sends nothing to ntfy until restarted.
+  The first server chosen ties an install-time topic or token to itself; after a host change they stay
+  ignored until Connect phone makes a new topic, or the person presses "Use the saved topic and token"
+  in the pane (for a token made for the new server, or a topic pasted by hand).
 - A mute is capped at 24 hours for everyone, and `ttl`, `set ...` and a mute longer than 2 hours
   only run when the person types them. The model-facing skill asks the user to type human-only
   commands instead of running them.

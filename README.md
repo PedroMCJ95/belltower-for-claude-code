@@ -105,7 +105,7 @@ Secrets (topic, tokens) are shown masked, only the last 4 characters. **Reveal**
 
 Not in the pane: sounds and the three timings are changed with `/belltower set ...`; custom quiet-hour
 times, `milestones` and `extraMilestones` have no control yet (the defaults apply). Tokens and Telegram
-values are plugin options (`/config`).
+values are plugin options you set with `/plugin configure belltower@belltower` (they have no `/config` row).
 
 ## Settings reference
 
@@ -135,7 +135,12 @@ Stored by the plugin (cross-session). Values outside the allowed range fall back
 | `phone.events` | question, done, error | Which events go to the phone |
 
 Secrets are plugin options kept in secure storage, not in the settings above: `ntfyTopic`,
-`ntfyToken` (optional), `telegramBotToken`, `telegramChatId`.
+`ntfyToken` (optional), `telegramBotToken`, `telegramChatId`. Because they are sensitive they have no
+`/config` row: a session reads them once, when it starts. Connect phone writes the topic with
+`claude plugin configure <id> --values-stdin` (the value goes on stdin, never in a command line); the session
+that did it uses it at once and the other open sessions after a restart. If that command cannot run, the topic
+is kept in memory for the session and the pane tells you to run `/plugin configure belltower@belltower` and paste it.
+A stored secret cannot be cleared by the plugin: to remove all of them run `claude plugin uninstall belltower@belltower`.
 
 ## Phone setup
 
@@ -146,17 +151,17 @@ you bring your own channel, and the author receives no data.
 1. Install the ntfy app (iOS or Android).
 2. Choose a server, in the settings pane (**Connect phone**) or by command. There are two explicit choices:
    - **Use public ntfy.sh**: a third-party service run by someone else, where the topic acts as a password.
-   - **Use my own ntfy server**: run `/belltower phone server https://your-server.example` (https only), then press **Confirm server** in the pane. The command only stages the address, so nothing (and no one asking from the chat) can redirect your topic and token silently. Changing to a different host clears the saved topic and token (if they cannot be cleared, the server is not changed and the pane says so), and other open sessions stop using the old ones; you then press **Connect phone** again.
-3. Press **Connect phone**: a random topic is generated and stored in secure storage, and the pane shows a QR code
+   - **Use my own ntfy server**: run `/belltower phone server https://your-server.example` (https only), then press **Confirm server** in the pane. The command only stages the address, so nothing (and no one asking from the chat) can redirect your topic and token silently. Each saved topic and token is tied to the server it was made for and is ignored for any other host (a stored secret cannot be erased); other open sessions stop using theirs until restarted. After a change you press **Connect phone** again for a new topic. If the saved topic or token really is for the new server (for example a token for your own protected server), press **Use the saved topic and token with <host>** in the pane.
+3. Press **Connect phone**: a random topic is generated and saved in the plugin options, and the pane shows a QR code
    to subscribe. The topic is a secret: anyone who knows it can read your notifications and send you fake ones.
    Treat it like a password and never paste it into a chat.
 4. Enable phone push, then run `/belltower phone test`.
-5. If your server is protected, add an access token in the plugin option `ntfyToken` (the plugin options screen or `/config`). A topic or token entered before any server was chosen is only ever sent to the first server you pick yourself (ntfy.sh button or **Confirm server**): with no server chosen nothing is sent. If you meant a different server for that token, do not pick public ntfy.sh; changing to another host later clears the saved topic and token.
+5. If your server is protected, add an access token in the plugin option `ntfyToken` with `/plugin configure belltower@belltower` (then restart). A topic or token entered before any server was chosen is only ever sent to the first server you pick yourself (ntfy.sh button or **Confirm server**): with no server chosen nothing is sent. If you meant a different server for that token, do not pick public ntfy.sh; after changing to another host the saved topic and token are ignored.
 
 **Telegram**
 1. In Telegram, talk to `@BotFather`, run `/newbot`, copy the bot token. The bot is yours.
 2. Send any message to your new bot, then get your chat id (for example from `@userinfobot`, or the `getUpdates` method of the Bot API).
-3. Set `telegramBotToken` and `telegramChatId` in the plugin options. Enable phone push, channel `telegram`, run `/belltower phone test`.
+3. Set `telegramBotToken` and `telegramChatId` with `/plugin configure belltower@belltower`, then restart the session. Enable phone push, channel `telegram`, run `/belltower phone test`.
 
 Prefer `phone.content: type` (the default): the message is only "Claude Code - Needs you", with no project or text.
 
@@ -211,7 +216,8 @@ Prefer `phone.content: type` (the default): the message is only "Claude Code - N
   `/belltower` does not show `muted` or `off`, and quiet hours.
 - **Click does not switch tab**: allow Belltower under Privacy & Security > Automation.
 - **Check the app**: `~/Applications/Belltower.app/Contents/MacOS/belltower --check` prints the permission state.
-- **Phone test says not configured**: enable phone push, choose a server (`/belltower phone server`), and set the topic or the Telegram bot.
+- **Phone test says not configured**: enable phone push, choose a server (`/belltower phone server`), and set the topic or the Telegram bot. A topic or token saved for another server is ignored (the pane says so): press **Connect phone** again. A secret set while a session was open reaches it only after a restart.
+- **Remove every stored secret**: they cannot be cleared from inside the plugin; run `claude plugin uninstall belltower@belltower` (then install it again if you want it back).
 - **Uninstall**: `./app/install.sh --uninstall` removes the app and its data. Then remove the plugin with `/plugin`.
 
 ## Roadmap

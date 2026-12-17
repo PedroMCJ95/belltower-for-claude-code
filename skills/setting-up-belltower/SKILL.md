@@ -10,7 +10,8 @@ errors), click-to-tab, auto-expiry, optional phone push (ntfy or Telegram). Help
 `~/Applications/Belltower.app`. Command: `/belltower`.
 
 Hard rules: never print, echo or ask the user to paste a phone topic, token or chat id into the
-chat. Secrets go in the plugin options (install screen or `/config`). Never read them back.
+chat. Secrets are plugin options with no `/config` row: the user sets them with `/plugin configure belltower@belltower`
+(or the pane's Connect phone does it for the topic). Never read them back.
 Do not run `app/install.sh` without telling the user it will show a macOS permission prompt.
 
 ## 1. Check the state
@@ -74,12 +75,12 @@ no data: the user brings their own channel. Never pick a server for the user. Ex
 first: prefer `phone.content = type` (sends only "Claude Code - <event>").
 
 - ntfy: the user installs the ntfy app and chooses a server, explicitly: public ntfy.sh (third-party service;
-  the topic acts as a password) via the pane button, or their own server via `/belltower phone server <https-url>`, which only stages it: the user must press **Confirm server** in the pane (changing host clears the saved topic and token). Never try to confirm it on their behalf.
+  the topic acts as a password) via the pane button, or their own server via `/belltower phone server <https-url>`, which only stages it: the user must press **Confirm server** in the pane (a topic and token saved for the old host are then ignored, since a stored secret cannot be cleared). Never try to confirm it on their behalf.
   Then the pane's Connect phone button creates a random topic and shows a QR code. The topic is a secret:
-  anyone with it can read and spoof notifications. A protected server also needs the plugin option `ntfyToken`.
+  anyone with it can read and spoof notifications. A protected server also needs the plugin option `ntfyToken`. The session that pressed Connect uses the new topic at once; other open sessions after a restart.
 - Telegram: bot the user creates with `@BotFather` -> `telegramBotToken`; chat id -> `telegramChatId`.
 - Enable phone push and pick the channel in the settings pane. Do not type or echo any of these values;
-  point the user to the options screen or `/config` and let them enter it.
+  point the user to `/plugin configure belltower@belltower` (they paste it in the masked field, then restart the session) and let them enter it.
 - Ask the user to type `/belltower phone test` to verify (it only runs when the person types it). If it fails, check the channel, that a server is chosen, and that the
   options are set, without printing them.
 

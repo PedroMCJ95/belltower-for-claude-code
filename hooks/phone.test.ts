@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { applyServer, buildPhonePayload, errorWhy, findSecretRow, setSecret, pendingServer, phoneConfigured, phoneWanted, sendPhone, stageServer } from './phone'
+import { applyServer, buildPhonePayload, effectiveFor, errorWhy, ownPluginId, pendingServer, phoneConfigured, phoneWanted, saveSecrets, sendPhone, stageServer } from './phone'
 import { defaults } from './settings'
 
 const S = () => ({ ...defaults(), phone: { ...defaults().phone, enabled: true, server: 'https://ntfy.sh' } })
@@ -72,92 +72,162 @@ test('sendPhone validates formats before any request', async () => {
   expect(await sendPhone(non200, S(), { ntfyTopic: topic }, pay)).toEqual({ ok: false, reason: 'network' })
 })
 
-test('applyServer says false, and the server stays, when the setting cannot be saved', async () => {
+const fakeStore = () => {
   const store = new Map<string, unknown>()
-  let failSave = false
+  const fail = { settings: false, bind: false }
   const $: any = {
     store: {
       get: async (k: string) => store.get(k),
       set: async (k: string, v: unknown) => {
-        if (failSave && k === 'settings') throw new Error('disk full')
+        if (fail.settings && k === 'settings') throw new Error('disk full')
+        if (fail.bind && (k === 'topic-host' || k === 'token-host')) throw new Error('read only')
         store.set(k, v)
       },
     },
     clock: { now: async () => 1 },
-    config: { list: async () => [{ key: 'p@m.ntfyTopic', value: '' }, { key: 'p@m.ntfyToken', value: '' }], set: async () => ({}) },
-    plugin: { name: 'p' },
+    plugin: { name: 'belltower', root: '/c/belltower/belltower/1.0.0' },
   }
+  return { store, fail, $ }
+}
+
+test('applyServer says false, and the server stays, when the setting or the binding cannot be saved', async () => {
+  const { store, fail, $ } = fakeStore()
   expect(await applyServer($, {}, 'https://ntfy.sh')).toBe(true)
   expect((store.get('settings') as any).phone.server).toBe('https://ntfy.sh')
-  failSave = true
+  expect(store.get('topic-host')).toBe('ntfy.sh')
+  fail.settings = true
   await stageServer($, 'https://other.example')
   expect(await applyServer($, {}, 'https://other.example')).toBe(false)
   expect((store.get('settings') as any).phone.server).toBe('https://ntfy.sh')
   expect(await pendingServer($)).toBe('https://other.example')
+  expect(store.get('phone-epoch')).toBeUndefined()
+  // a binding that cannot be written also stops the very first choice of a server
+  const f = fakeStore()
+  f.fail.bind = true
+  expect(await applyServer(f.$, {}, 'https://ntfy.sh')).toBe(false)
+  expect(f.store.get('settings')).toBeUndefined()
 })
 
-const ROWS = [
-  { key: 'theme', value: 'dark', provider: { plugin: 'engine', tier: 'core' } },
-  { key: 'other@market.ntfyTopic', value: '', provider: { plugin: 'other', tier: 'user' } },
-  { key: 'belltower@market.ntfyTopic', label: 'ntfy topic', value: '', provider: { plugin: 'belltower', tier: 'user' } },
-  { key: 'belltower@market.ntfyToken', value: '', provider: { plugin: 'belltower', tier: 'user' } },
-]
-
-test('findSecretRow finds this plugin by bare name, <name>@x or provider, never another plugin or a look-alike', () => {
-  expect(findSecretRow(ROWS, 'belltower', 'ntfyTopic')?.key).toBe('belltower@market.ntfyTopic')
-  expect(findSecretRow([{ key: 'belltower.ntfyTopic' }], 'belltower', 'ntfyTopic')?.key).toBe('belltower.ntfyTopic')
-  expect(findSecretRow([{ key: 'x.ntfyTopic', provider: { plugin: 'belltower@inline' } }], 'belltower', 'ntfyTopic')?.key).toBe('x.ntfyTopic')
-  expect(findSecretRow(ROWS, 'bell', 'ntfyTopic')).toBeUndefined()
-  expect(findSecretRow([{ key: 'belltower2@m.ntfyTopic' }], 'belltower', 'ntfyTopic')).toBeUndefined()
-  expect(findSecretRow(ROWS, 'belltower', 'telegramChatId')).toBeUndefined()
-  expect(findSecretRow([], 'belltower', 'ntfyTopic')).toBeUndefined()
+test('ntfy.sh -> none -> another host: the secrets made for ntfy.sh are never usable for the other host', async () => {
+  const { store, $ } = fakeStore()
+  const ctx: any = { secrets: { ntfyTopic: 'topic-' + 'q'.repeat(12), ntfyToken: 'tk_' + 'a'.repeat(10) } }
+  const eff = async () => effectiveFor($, ctx, (store.get('settings') as any) ?? defaults())
+  expect(await applyServer($, ctx, 'https://ntfy.sh')).toBe(true)
+  expect((await eff()).ntfyTopic).toBe(ctx.secrets.ntfyTopic)
+  expect(await applyServer($, ctx, '')).toBe(true)
+  expect(store.get('topic-host')).toBe('ntfy.sh') // "no server" keeps the tie
+  expect(await applyServer($, ctx, 'https://other.example')).toBe(true)
+  expect((await eff()).ntfyTopic).toBe('')
+  expect((await eff()).ntfyToken).toBe('')
+  // back on the host they were made for: usable again
+  expect(await applyServer($, ctx, 'https://ntfy.sh')).toBe(true)
+  expect((await eff()).ntfyTopic).toBe(ctx.secrets.ntfyTopic)
+  expect((await eff()).ntfyToken).toBe(ctx.secrets.ntfyToken)
+  // the session's own memory override (a topic it made but could not store) follows its own host
+  ctx.topicHost = 'other.example'
+  expect((await eff()).ntfyTopic).toBe('')
+  ctx.topicHost = 'ntfy.sh'
+  expect((await eff()).ntfyTopic).toBe(ctx.secrets.ntfyTopic)
+  // telegram is not tied to a server
+  ctx.secrets.telegramBotToken = '123456789:' + 'Ab_'.repeat(10)
+  expect((await eff()).telegramBotToken).toBe(ctx.secrets.telegramBotToken)
 })
 
-test('setSecret writes to the listed key; a throw or a deny gives the real reason, never the value', async () => {
-  const VALUE = 'cc-' + 'a'.repeat(32)
-  const sent: any[] = []
-  let mode: 'ok' | 'throw' | 'deny' | 'listfail' = 'ok'
+// ---- saveSecrets --------------------------------------------------------------
+const VALUE = 'cc-' + 'a'.repeat(32)
+const ROOT = '/c/belltower/belltower/1.0.0'
+type Fake = { calls: { argv: string[]; init: any }[]; list: string | (() => never); configure: (stdin: string) => any }
+function fakeCli(over: Partial<Fake> = {}) {
+  const f: Fake = {
+    calls: [],
+    list: JSON.stringify([
+      { id: 'other@market', installPath: '/c/other/other/2.0.0', enabled: true, scope: 'user' },
+      { id: 'belltower@belltower', installPath: ROOT, enabled: true, scope: 'user' },
+    ]),
+    configure: () => ({ exitCode: 0, stdout: 'Configuration saved. Restart Claude Code to apply it.\n', stderr: '' }),
+    ...over,
+  }
   const $: any = {
-    plugin: { name: 'belltower' },
-    config: {
-      list: async () => {
-        if (mode === 'listfail') throw new Error('boom')
-        return ROWS
-      },
-      set: async (a: any) => {
-        sent.push(a)
-        if (mode === 'throw') throw new Error(`unknown key ${a.key} value ${VALUE}`)
-        if (mode === 'deny') return { deny: `only its dialog changes it (${VALUE})` }
-        return { value: a.value }
+    plugin: { name: 'belltower', root: ROOT },
+    process: {
+      run: async (argv: string[], init: any) => {
+        f.calls.push({ argv: [...argv], init })
+        if (argv[2] === 'list') {
+          if (typeof f.list === 'function') return f.list()
+          return { exitCode: 0, stdout: f.list, stderr: '', isStdoutTruncated: false }
+        }
+        return f.configure(String(init?.stdin ?? ''))
       },
     },
   }
-  expect(await setSecret($, 'ntfyTopic', VALUE)).toEqual({ ok: true })
-  expect(sent[0]).toEqual({ key: 'belltower@market.ntfyTopic', value: VALUE })
-  mode = 'throw'
-  const a: any = await setSecret($, 'ntfyTopic', VALUE)
-  expect(a.ok).toBe(false)
-  expect(a.why).toContain('unknown key')
-  expect(a.why).not.toContain(VALUE)
-  expect(a.label).toBe('ntfy topic')
-  mode = 'deny'
-  const b: any = await setSecret($, 'ntfyTopic', VALUE)
-  expect(b.why).toContain('only its dialog changes it')
-  expect(b.why).not.toContain(VALUE)
-  mode = 'listfail' // no rows: nothing is written, and it says why
-  sent.length = 0
-  const c: any = await setSecret($, 'ntfyTopic', VALUE)
-  expect(c.ok).toBe(false)
-  expect(c.why).toContain('no /config row')
-  expect(sent).toHaveLength(0)
-  // clearing with '' never mangles the message (split on an empty string)
-  mode = 'throw'
-  const d: any = await setSecret($, 'ntfyTopic', '')
-  expect(d.why).toContain('unknown key')
+  return { f, $ }
+}
+
+test('ownPluginId matches the installPath (trailing slash, a root inside it) and refuses anything else', async () => {
+  expect(await ownPluginId(fakeCli().$)).toBe('belltower@belltower')
+  const slash = fakeCli({ list: JSON.stringify([{ id: 'belltower@belltower', installPath: ROOT + '/' }]) })
+  expect(await ownPluginId(slash.$)).toBe('belltower@belltower')
+  slash.$.plugin.root = ROOT + '/hooks'
+  expect(await ownPluginId(slash.$)).toBe('belltower@belltower')
+  slash.$.plugin.root = ROOT + '-old'
+  expect(await ownPluginId(slash.$)).toBe(null)
+  expect(await ownPluginId(fakeCli({ list: JSON.stringify([{ id: 'x@y', installPath: '/elsewhere' }]) }).$)).toBe(null) // a --plugin-dir load
+  expect(await ownPluginId(fakeCli({ list: '[{"id":"belltower@b","installPath":' }).$)).toBe(null)
+  expect(await ownPluginId(fakeCli({ list: JSON.stringify({ not: 'an array' }) }).$)).toBe(null)
+  expect(await ownPluginId(fakeCli({ list: JSON.stringify([{ id: 'bell tower@b; rm', installPath: ROOT }]) }).$)).toBe(null) // never into argv
+  const trunc = fakeCli({ list: () => ({ exitCode: 0, stdout: '[]', stderr: '', isStdoutTruncated: true }) as never })
+  expect(await ownPluginId(trunc.$)).toBe(null)
+  const spawn = fakeCli({ list: () => { throw new Error('spawn claude ENOENT') } })
+  expect(await ownPluginId(spawn.$)).toBe(null)
 })
 
-test('errorWhy: an empty or odd thrown value still gives a readable reason', () => {
+test('saveSecrets: id from the list, configure with the JSON on stdin only, success on "saved" or "No configuration changes"', async () => {
+  const { f, $ } = fakeCli()
+  expect(await saveSecrets($, { ntfyTopic: VALUE })).toEqual({ ok: true, id: 'belltower@belltower' })
+  expect(f.calls[0]!.argv).toEqual(['claude', 'plugin', 'list', '--json'])
+  expect(f.calls[1]!.argv).toEqual(['claude', 'plugin', 'configure', 'belltower@belltower', '--values-stdin'])
+  expect(JSON.parse(f.calls[1]!.init.stdin)).toEqual({ ntfyTopic: VALUE })
+  expect(f.calls.every(c => c.init.timeoutMs === 20_000)).toBe(true)
+  expect(JSON.stringify(f.calls.map(c => c.argv)).includes(VALUE)).toBe(false) // never in argv
+  // empty values are never sent (the CLI would ignore them)
+  f.calls.length = 0
+  await saveSecrets($, { ntfyTopic: VALUE, ntfyToken: '' })
+  expect(JSON.parse(f.calls[1]!.init.stdin)).toEqual({ ntfyTopic: VALUE })
+  const same = fakeCli({ configure: () => ({ exitCode: 0, stdout: 'No configuration changes.', stderr: '' }) })
+  expect((await saveSecrets(same.$, { ntfyTopic: VALUE })).ok).toBe(true)
+})
+
+test('saveSecrets failures fall back with a reason, the label and the id, and never contain the value', async () => {
+  const cases: [string, Partial<Fake>][] = [
+    ['exit 1 with the value echoed on stderr', { configure: s => ({ exitCode: 1, stdout: '', stderr: `error: bad value ${JSON.parse(s).ntfyTopic}\nsecond line`, }) }],
+    ['a throw carrying the stdin', { configure: s => { throw new Error(`cannot run with ${s}`) } }],
+    ['exit 0 but nothing says saved', { configure: () => ({ exitCode: 0, stdout: 'hello', stderr: '' }) }],
+  ]
+  for (const [name, over] of cases) {
+    const { $ } = fakeCli(over)
+    const r: any = await saveSecrets($, { ntfyTopic: VALUE })
+    expect(r.ok).toBe(false)
+    expect(r.id).toBe('belltower@belltower')
+    expect(r.label).toBe('ntfy topic')
+    expect(JSON.stringify(r).includes(VALUE)).toBe(false)
+    expect(r.why.length > 0).toBe(true)
+    expect(name.length > 0).toBe(true)
+  }
+  // no id (a --plugin-dir load): configure is never run, the fallback names the field, the id is null
+  const none = fakeCli({ list: '[]' })
+  const r: any = await saveSecrets(none.$, { ntfyTopic: VALUE, telegramChatId: '-1001' })
+  expect(r).toMatchObject({ ok: false, id: null, label: 'ntfy topic, Telegram chat id' })
+  expect(none.f.calls.every(c => c.argv[2] === 'list')).toBe(true)
+  // a CLI that cannot start
+  const dead = fakeCli({ list: () => { throw new Error('spawn claude ENOENT') } })
+  expect(((await saveSecrets(dead.$, { ntfyTopic: VALUE })) as any).id).toBe(null)
+  // nothing to save
+  expect((await saveSecrets(fakeCli().$, { ntfyTopic: '' })).ok).toBe(false)
+})
+
+test('errorWhy: an empty or odd thrown value still gives a readable reason; every secret is removed', () => {
   expect(errorWhy(new Error(''))).toBe('unknown error')
   expect(errorWhy(undefined)).toBe('unknown error')
   expect(errorWhy('plain text')).toBe('plain text')
+  expect(errorWhy(new Error('a first-secret-1 b second-secret-2 c'), 'first-secret-1', 'second-secret-2', '')).toBe('a b c')
 })

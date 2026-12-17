@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 import { header, t } from './i18n'
-import { openPane, refreshSecrets, registerPane } from './pane'
-import { applyServer, buildPhonePayload, clearPendingServer, phoneConfigured, phoneEpoch, phoneWanted, sendPhone, stageServer, type PhoneSecrets } from './phone'
+import { openPane, registerPane } from './pane'
+import { applyServer, buildPhonePayload, clearPendingServer, effectiveFor, phoneConfigured, phoneEpoch, phoneWanted, sendPhone, stageServer, type SecretsCtx } from './phone'
 import { clean, firstLine, trailingQuestion } from './sanitize'
 import { inQuietHours, isHttpsServer, isMilestone, KINDS, loadSettings, patchSettings, type Kind, type Lang, type Settings } from './settings'
 
@@ -40,12 +40,12 @@ const fresh = (): Session => ({
   permToken: 0, pendingQuestion: false, agentSeen: new Map(), muteFile: { at: -Infinity, value: 0 },
   inflight: 0, phoneInflight: 0, reminders: 0, sweeping: false, ended: false,
 })
-type Ctx = { S: Session; secrets: PhoneSecrets; epoch?: string }
+type Ctx = { S: Session } & SecretsCtx
 
-// Another session may have changed the ntfy server (which clears the topic and the token).
-// Before every phone send, compare the shared epoch; if it moved, drop what this session cached
-// and read the current values again.
-async function syncPhoneSecrets($: any, ctx: Ctx): Promise<void> {
+// Another session may have changed the ntfy server or made a new topic. Secrets reach a session only
+// when it loads, so this one cannot read the new values: before every phone send it compares the shared
+// epoch and, if it moved, drops what it loaded and sends nothing to ntfy until it is restarted.
+export async function syncPhoneSecrets($: any, ctx: Ctx | SecretsCtx): Promise<void> {
   const ep = await phoneEpoch($)
   if (ctx.epoch === undefined) {
     ctx.epoch = ep
@@ -55,7 +55,9 @@ async function syncPhoneSecrets($: any, ctx: Ctx): Promise<void> {
   ctx.epoch = ep
   ctx.secrets.ntfyTopic = ''
   ctx.secrets.ntfyToken = ''
-  await refreshSecrets($, ctx as any)
+  ctx.topicHost = undefined
+  ctx.unsaved = false
+  ctx.dropped = true
 }
 
 // The phone push runs on its own, after the local notification, with its own cap: a slow server
@@ -69,8 +71,9 @@ function pushToPhone($: any, ctx: Ctx, s: Settings, kind: Kind, lang: Lang, body
       await syncPhoneSecrets($, ctx)
       // Settings are read again after the sync: another session may have changed the server meanwhile.
       const cur = await loadSettings($)
-      if (phoneWanted(cur, kind) && phoneConfigured(cur, ctx.secrets)) {
-        await sendPhone($, cur, ctx.secrets, buildPhonePayload(kind, cur.language, cur, S.project, body))
+      if (phoneWanted(cur, kind)) {
+        const sec = await effectiveFor($, ctx, cur)
+        if (phoneConfigured(cur, sec)) await sendPhone($, cur, sec, buildPhonePayload(kind, cur.language, cur, S.project, body))
       }
     } catch {
       // never disturbs the work
@@ -384,7 +387,7 @@ export async function runCommand($: any, ctx: Ctx, rawArgs: string, human: boole
     if (arg === '') return s.phone.server === '' ? t(l, 'serverNone') : t(l, 'serverLine', { v: s.phone.server })
     if (arg.toLowerCase() === 'none') {
       // Same path as the pane: dropping the server also drops the topic and token made for it.
-      return (await applyServer($, ctx.secrets, '')) ? t(l, 'serverCleared') : t(l, 'serverApplyFail')
+      return (await applyServer($, ctx, '')) ? t(l, 'serverCleared') : t(l, 'serverApplyFail')
     }
     if (words.length > 3 || !isHttpsServer(arg)) return t(l, 'badServer')
     // Only stages: the person confirms it in the settings pane (see phone.ts).
@@ -395,7 +398,8 @@ export async function runCommand($: any, ctx: Ctx, rawArgs: string, human: boole
   if (cmd === 'phone' && (words[1] ?? '').toLowerCase() === 'test') {
     const payload = buildPhonePayload('question', l, { ...s, phone: { ...s.phone, content: 'type' } }, '', '')
     await syncPhoneSecrets($, ctx)
-    const r = await sendPhone($, { phone: { ...s.phone, enabled: true } }, ctx.secrets, { ...payload, text: `${payload.text} — ${t(l, 'testPhone')}` })
+    const sec = await effectiveFor($, ctx, s)
+    const r = await sendPhone($, { phone: { ...s.phone, enabled: true } }, sec, { ...payload, text: `${payload.text} — ${t(l, 'testPhone')}` })
     return r.ok ? t(l, 'phoneTestOk') : t(l, 'phoneTestFail', { why: t(l, `phoneWhy_${r.reason ?? 'network'}` as 'phoneWhy_network') })
   }
   if (cmd === 'set') {
