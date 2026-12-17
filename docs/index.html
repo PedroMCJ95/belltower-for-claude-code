@@ -175,7 +175,7 @@
 <section class="band" id="install" aria-labelledby="install-h">
   <div class="wrap">
     <h2 id="install-h">After the plugin is installed</h2>
-    <p class="after-h">The plugin alone already sends basic notifications through macOS. For click-to-tab, expiry and the action buttons, add the small helper app. You build it yourself from the source in the repository; no binaries are distributed.</p>
+    <p class="after-h">The plugin alone already sends basic notifications through macOS. For click-to-tab, expiry and the action buttons, add the small helper app. You build it yourself from the source in the repository; no compiled app is distributed.</p>
     <ol class="steps">
       <li>
         <h3>Build the helper app once</h3>
@@ -237,7 +237,7 @@
       <details><summary>Does it work without the helper app?</summary><div><p>Yes, with basic notifications through macOS. Without the app there is no click-to-tab, no expiry and no actions, and progress notes are not posted at all.</p></div></details>
       <details><summary>Does anything leave my Mac?</summary><div><p>Not by default. The only network calls happen if you enable phone push and choose a channel, and only for the events you select.</p></div></details>
       <details><summary>How do I mute it?</summary><div><p>Type <code>/belltower mute 1h</code> (also <code>30m</code>, <code>2h</code> or <code>tomorrow</code>), or press <strong>Mute 1 hour</strong> on a notification. A mute never lasts more than 24 hours. <code>/belltower unmute</code> ends it.</p></div></details>
-      <details><summary>Why do some words show as three dots?</summary><div><p>Any unbroken run of 32 or more letters, digits, underscores or dashes (a commit hash, a UUID) is hidden on purpose, because the cleaner cannot tell a harmless id from a secret. Expect banners such as "Committed ••• on main".</p></div></details>
+      <details><summary>Why do some words show as three dots?</summary><div><p>Any unbroken run of 32 or more letters, digits, underscores or dashes (a commit hash, a UUID), and any run of 24 or more that contains a digit, is hidden on purpose, because the cleaner cannot tell a harmless id from a secret. Expect banners such as "Committed ••• on main".</p></div></details>
       <details><summary>I get no banners. What should I check?</summary><div><p>Focus modes (Do Not Disturb hide banners), that the style is Alerts or Banners, that <code>/belltower</code> does not show muted or off, and quiet hours. <code>/belltower test</code> sends a test notification.</p></div></details>
       <details><summary>How do I uninstall it?</summary><div><p>Run <code>./app/install.sh --uninstall</code> to remove the app and its data, then remove the plugin with <code>/plugin</code>.</p></div></details>
     </div>
