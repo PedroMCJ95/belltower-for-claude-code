@@ -496,11 +496,14 @@ test('parseMuteDuration caps every mute at 24 hours', () => {
   expect(parseMuteDuration('tomorrow', now)).toBe(now + 86_400_000) // 08:00 tomorrow is 31 h away: clamped
 })
 
+// A realistic /config row of an installed plugin (key <name>@<marketplace>.<field>).
+const cfgRow = (f: string, value: string): any => ({ key: `belltower@belltower-marketplace.${f}`, label: f, kind: 'text', value, provider: { plugin: 'belltower', tier: 'user' }, isLocked: false })
+
 test('a topic or token changed by another session reaches this one (two sessions, shared epoch)', { options: OPTS }, async ($: any, on) => {
   const w = world(on, { settings: { phone: { enabled: true, server: 'https://ntfy.sh', events: ['done'] } } })
   const NEW_TOPIC = 'rotated-' + 'q'.repeat(12)
   let listed = false
-  on('config.list', () => ({ value: listed ? [{ key: 'belltower.ntfyTopic', value: NEW_TOPIC }, { key: 'belltower.ntfyToken', value: '' }] : [] }))
+  on('config.list', () => ({ value: listed ? [cfgRow('ntfyTopic', NEW_TOPIC), cfgRow('ntfyToken', '')] : [] }))
   await start($)
   await $.turn.complete(fin('First one'))
   await settle(w)
@@ -519,7 +522,7 @@ test('a topic or token changed by another session reaches this one (two sessions
 test('the settings are read again after the sync: a server changed meanwhile gets no old topic', { options: OPTS }, async ($: any, on) => {
   const w = world(on, { settings: { phone: { enabled: true, server: 'https://ntfy.sh', events: ['done'] } } })
   let listed = false
-  on('config.list', () => ({ value: listed ? [{ key: 'belltower.ntfyTopic', value: '' }] : [] }))
+  on('config.list', () => ({ value: listed ? [cfgRow('ntfyTopic', '')] : [] }))
   await start($)
   await $.turn.complete(fin('First one'))
   await settle(w)

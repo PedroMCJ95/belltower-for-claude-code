@@ -3,7 +3,7 @@
 // through the same helpers as /belltower; secrets go through $.config.set.
 import type { Register } from 'claude-code'
 import { t } from './i18n'
-import { applyServer, bumpEpoch, clearPendingServer, hostOf, pendingServer, pendingServerInfo, PENDING_TTL_MS, type PhoneSecrets } from './phone'
+import { applyServer, bumpEpoch, clearPendingServer, findSecretRow, hostOf, listConfigRows, pendingServer, pendingServerInfo, PENDING_TTL_MS, setSecret, type PhoneSecrets } from './phone'
 import { encodeQr, toHalfBlocks } from './qr'
 import { appExecutable, appInstalled, buildStatusText, installApp, readMuteFile, runCommand } from './register'
 import { clean } from './sanitize'
@@ -16,7 +16,8 @@ const TTLS: readonly number[] = [0, 15, 30, 60, 240]
 const SECRET_FIELDS = ['ntfyTopic', 'ntfyToken', 'telegramBotToken', 'telegramChatId'] as const
 const PLAIN_SECRET = /^[A-Za-z0-9:_@-]*$/ // a masked value from the settings list never matches
 
-export type PaneCtx = { S: any; secrets: PhoneSecrets; epoch?: string }
+// manualTopic: a topic made here that /config could not take; it lives in memory only until the person pastes it into /config.
+export type PaneCtx = { S: any; secrets: PhoneSecrets; epoch?: string; manualTopic?: string }
 type UiState = { reveal: boolean; revealAt: number; note: string; perm: string }
 const REVEAL_MS = 30_000 // the topic and the QR hide themselves after this long
 
@@ -114,16 +115,17 @@ async function act($: any, run: () => Promise<string | void>): Promise<void> {
 export async function refreshSecrets($: any, ctx: PaneCtx): Promise<boolean> {
   let changed = false
   try {
-    const rows: any = await $.config.list()
-    if (!Array.isArray(rows)) return false
+    const rows = await listConfigRows($)
     for (const f of SECRET_FIELDS) {
-      const row = rows.find((r: any) => r?.key === `${$.plugin.name}.${f}`)
+      const row = findSecretRow(rows, $.plugin.name, f)
       if (row && typeof row.value === 'string' && PLAIN_SECRET.test(row.value.trim())) {
         const v = row.value.trim()
+        if (v === '') continue // /config may list a sensitive row empty or masked: never wipe the cached value with it
         if (ctx.secrets[f] !== v) {
           ctx.secrets[f] = v
           changed = true
         }
+        if (f === 'ntfyTopic' && ctx.manualTopic !== undefined && v === ctx.manualTopic) delete ctx.manualTopic
       }
     }
   } catch {
@@ -156,14 +158,17 @@ async function connectPhone($: any, ctx: PaneCtx): Promise<string> {
   const st = await loadSettings($)
   const l = st.language
   if (st.phone.server === '') return t(l, 'serverFirst')
-  let topic = ''
-  try {
-    topic = newTopic()
-    const r: any = await $.config.set({ key: `${$.plugin.name}.ntfyTopic`, value: topic })
-    if (r?.deny !== undefined) return t(l, 'connectFail', { why: clean(String(r.deny).split(topic).join(''), 80) })
-  } catch {
-    return t(l, 'connectFail', { why: 'error' })
+  const topic = newTopic()
+  const r = await setSecret($, 'ntfyTopic', topic)
+  if (!r.ok) {
+    if (r.locked) return t(l, 'connectFail', { why: r.why })
+    // /config would not take it from a plugin (or the row is not there): the pane shows the topic once
+    // (masked unless Reveal) and says which /config row to paste it into. Memory only, never the store.
+    ctx.manualTopic = topic
+    await patchUi($, { reveal: false, revealAt: 0 })
+    return t(l, 'connectManual', { why: r.why, row: r.label })
   }
+  delete ctx.manualTopic
   ctx.secrets.ntfyTopic = topic
   // A new topic (the remedy for a leaked one) must reach every open session: they drop the old one.
   const n = await bumpEpoch($)
@@ -248,7 +253,7 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
       { key: 'clear', label: t(l, 'btnClear'), press: cmd('clear') },
     ]
 
-    const topic = sec.ntfyTopic ?? ''
+    const topic = sec.ntfyTopic || ctx.manualTopic || ''
     const urls = subscribeUrls(s.phone.server, topic)
     const qr = ui.reveal && urls !== null ? encodeQr(urls.http) : null
     const phone: Item[] = [
@@ -340,6 +345,7 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
               {row(Box, Button, serverChange)}
               <Text>{topic === '' ? t(l, 'topicNone') : t(l, 'topicLine', { v: ui.reveal ? topic : maskSecret(topic) })}</Text>
               {row(Box, Button, ntfy)}
+              {ctx.manualTopic !== undefined && !sec.ntfyTopic && <Text>{t(l, 'topicManualHint')}</Text>}
               {topic !== '' && !ui.reveal && <Text dimColor>{t(l, 'subscribeHidden')}</Text>}
               {ui.reveal && urls !== null && (
                 <Box flexDirection="column">

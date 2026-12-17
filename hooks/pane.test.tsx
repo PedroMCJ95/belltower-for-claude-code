@@ -3,6 +3,9 @@ import { expect, mock, test } from 'claude-code/testing'
 const HOME = '/h'
 const NOW = new Date(2026, 0, 15, 12, 0).getTime()
 const stage = (w: World, server: string, at = NOW): void => void w.store.set('pending-server', { server, at })
+// As the loader keys an installed plugin: <name>@<marketplace>; the manifest name alone is `belltower`.
+const OWNER = 'belltower@belltower-marketplace'
+const FIELDS: [string, string][] = [['ntfyTopic', 'ntfy topic'], ['ntfyToken', 'ntfy access token'], ['telegramBotToken', 'Telegram bot token'], ['telegramChatId', 'Telegram chat id']]
 const SECRET_TOPIC = 'cc-' + 'f'.repeat(32)
 const PANE = {
   plugin: 'belltower',
@@ -11,10 +14,10 @@ const PANE = {
   props: { title: 'Notification settings', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
 } as const
 
-type World = { clock: any; store: Map<string, any>; runs: string[][]; sets: any[]; app: boolean; installExit: number; installErr: string; deny: string }
+type World = { clock: any; store: Map<string, any>; runs: string[][]; sets: any[]; app: boolean; installExit: number; installErr: string; deny: string; owner: string | null; locked: boolean; fail: string }
 
-function world(on: any, init: { app?: boolean; installExit?: number; installErr?: string; deny?: string } = {}): World {
-  const w: World = { clock: undefined, store: new Map(), runs: [], sets: [], app: init.app ?? true, installExit: init.installExit ?? 0, installErr: init.installErr ?? '', deny: init.deny ?? '' }
+function world(on: any, init: { app?: boolean; installExit?: number; installErr?: string; deny?: string; owner?: string | null; locked?: boolean } = {}): World {
+  const w: World = { clock: undefined, store: new Map(), runs: [], sets: [], app: init.app ?? true, installExit: init.installExit ?? 0, installErr: init.installErr ?? '', deny: init.deny ?? '', owner: init.owner === undefined ? OWNER : init.owner, locked: init.locked ?? false, fail: '' }
   w.clock = mock.clock(on, { now: NOW })
   on('env.get', (_: any, e: any) => ({ value: e.name === 'HOME' ? HOME : undefined }))
   on('session.id', () => ({ value: 'sess1' }))
@@ -29,8 +32,15 @@ function world(on: any, init: { app?: boolean; installExit?: number; installErr?
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'belltower' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('config.list', () => ({
+    value: [
+      { key: 'theme', label: 'Theme', kind: 'choice', value: 'dark', provider: { plugin: 'engine', tier: 'core' }, isLocked: false },
+      ...(w.owner === null ? [] : FIELDS.map(([f, label]) => ({ key: `${w.owner}.${f}`, label, kind: 'text', value: '', provider: { plugin: 'belltower', tier: 'user' }, isLocked: w.locked }))),
+    ],
+  }))
   on('config.set', (_: any, e: any) => {
     w.sets.push(e)
+    if (w.fail !== '') throw new Error(w.fail)
     return w.deny !== '' ? { deny: w.deny } : { value: e.value }
   })
   on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: '' } }))
@@ -133,7 +143,7 @@ test('connect phone: random topic goes to the secure config, QR and masking work
   await ui.press({ key: 'phone-connect' })
   const made = w.sets.filter((x: any) => x.value !== '')
   expect(made).toHaveLength(1)
-  expect(made[0].key).toBe('belltower.ntfyTopic')
+  expect(made[0].key).toBe(`${OWNER}.ntfyTopic`)
   expect(/^cc-[0-9a-f]{32}$/.test(made[0].value)).toBe(true)
   const topic: string = made[0].value
   expect(saved(w).phone.enabled).toBe(true)
@@ -156,17 +166,64 @@ test('connect phone: random topic goes to the secure config, QR and masking work
   await ui.unmount()
 })
 
-test('a refused config write is reported without the topic', async ($: any, on: any) => {
-  const w = world(on)
+test('a row locked by policy is reported without the topic and without the manual fallback', async ($: any, on: any) => {
+  const w = world(on, { locked: true })
   await start($)
   const ui = await mount($)
   await ui.press({ key: 'server-public' })
-  w.deny = 'locked by policy'
   await ui.press({ key: 'phone-connect' })
-  expect(await texts(ui)).toContain('Could not store the topic: locked by policy')
+  const all = await texts(ui)
+  expect(all).toContain('Could not store the topic: locked by policy')
+  expect(all).not.toContain('paste it in /config')
+  expect(w.sets).toHaveLength(0)
   expect(saved(w)?.phone?.enabled ?? false).toBe(false)
   await ui.unmount()
 })
+
+// What the live test showed: the write threw and the pane said only "error". Now it says why, and since
+// /config may be the only way to fill a sensitive row, the pane keeps the topic in memory (masked until
+// Reveal) and names the row to paste it into.
+for (const how of ['deny', 'throw', 'norow'] as const) {
+  test(`${how}: the real reason is shown, the topic is kept masked and the /config row is named`, async ($: any, on: any) => {
+    const w = world(on, how === 'norow' ? { owner: null } : {})
+    if (how === 'deny') w.deny = 'only its dialog changes it'
+    if (how === 'throw') w.fail = 'no implementation'
+    await start($)
+    const ui = await mount($)
+    await ui.press({ key: 'server-public' })
+    await ui.press({ key: 'phone-connect' })
+    const all = await texts(ui)
+    const why = how === 'deny' ? 'only its dialog changes it' : how === 'throw' ? 'no implementation' : 'no /config row for ntfyTopic'
+    expect(all).toContain('Could not store the topic automatically')
+    expect(all).toContain(why)
+    expect(all).toContain('paste it in /config')
+    expect(all).toContain(how === 'norow' ? 'row "ntfyTopic"' : 'row "ntfy topic"')
+    expect(all).not.toContain('error')
+    // masked until Reveal; the store never holds it; phone push stays off until it is really stored
+    expect(all).toMatch(/Topic: •{12}[0-9a-f]{4}/)
+    expect(/[▀▄█]/.test(all)).toBe(false)
+    expect(JSON.stringify([...w.store.entries()]).includes('cc-')).toBe(false)
+    expect(saved(w)?.phone?.enabled ?? false).toBe(false)
+    await ui.press({ key: 'phone-reveal' })
+    const shown = await texts(ui)
+    expect(/Topic: cc-[0-9a-f]{32}/.test(shown)).toBe(true)
+    expect(JSON.stringify([...w.store.entries()]).includes('cc-')).toBe(false)
+    await ui.unmount()
+  })
+}
+
+for (const owner of ['belltower', 'belltower@inline', 'belltower@some-market']) {
+  test(`the key is resolved from config.list: owner ${owner}`, async ($: any, on: any) => {
+    const w = world(on, { owner })
+    await start($)
+    const ui = await mount($)
+    await ui.press({ key: 'server-public' })
+    await ui.press({ key: 'phone-connect' })
+    expect(w.sets.map((x: any) => x.key)).toEqual([`${owner}.ntfyTopic`])
+    expect(await texts(ui)).toContain('Topic created')
+    await ui.unmount()
+  })
+}
 
 test('no server by default: own-server button explains the command; the server can be changed back', async ($: any, on: any) => {
   const w = world(on)
@@ -247,7 +304,7 @@ test('a staged server needs Confirm in the pane; a new host clears topic and tok
   await ui.press({ key: 'server-confirm' })
   expect(saved(w).phone.server).toBe('https://ntfy.example')
   expect(w.store.get('pending-server')).toBe('')
-  expect(w.sets.map((x: any) => `${x.key}=${x.value}`).sort()).toEqual(['belltower.ntfyToken=', 'belltower.ntfyTopic='])
+  expect(w.sets.map((x: any) => `${x.key}=${x.value}`).sort()).toEqual([`${OWNER}.ntfyToken=`, `${OWNER}.ntfyTopic=`])
   // same host again: nothing is cleared
   w.sets.length = 0
   stage(w, 'https://ntfy.example/')
@@ -322,7 +379,7 @@ test('first server choice keeps a topic entered at install time; later host chan
   // `phone server none` is the same as the pane button: drops the saved topic and token too
   const run = (args: string) => $.command.run({ command: 'belltower', args, origin: { kind: 'composer' }, presentation: 'text' })
   await run('phone server none')
-  expect(w.sets.map((x: any) => `${x.key}=${x.value}`).sort()).toEqual(['belltower.ntfyToken=', 'belltower.ntfyTopic='])
+  expect(w.sets.map((x: any) => `${x.key}=${x.value}`).sort()).toEqual([`${OWNER}.ntfyToken=`, `${OWNER}.ntfyTopic=`])
   expect(w.store.get('phone-epoch')).toBeDefined()
   expect(saved(w).phone.server ?? '').toBe('')
   await ui.unmount()

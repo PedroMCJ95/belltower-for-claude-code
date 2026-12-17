@@ -1,6 +1,7 @@
 // Phone push: ntfy and Telegram. Failures are swallowed; nothing returned or
 // thrown ever contains the URL, a topic or a token.
 import { header } from './i18n'
+import { clean } from './sanitize'
 import { patchSettingsChecked, type Kind, type Lang, type Settings } from './settings'
 
 export type PhoneSecrets = { ntfyTopic?: string; ntfyToken?: string; telegramBotToken?: string; telegramChatId?: string }
@@ -141,6 +142,59 @@ export async function phoneEpoch($: any): Promise<string> {
   }
 }
 
+// ---- the plugin's /config rows (secrets) --------------------------------------
+// A plugin's userConfig field is a /config row keyed `<owner>.<field>`. The owner is the loader's id for
+// the plugin (`<name>@<marketplace>` when installed, `<name>@inline` by --plugin-dir), not always the bare
+// manifest name, so the key is never built by hand: it is looked up in $.config.list().
+export type SecretField = 'ntfyTopic' | 'ntfyToken' | 'telegramBotToken' | 'telegramChatId'
+export type SecretSet = { ok: true } | { ok: false; why: string; locked: boolean; label: string }
+
+// One list() per operation: callers that touch several fields fetch the rows once and pass them in.
+export async function listConfigRows($: any): Promise<any[]> {
+  try {
+    const rows: any = await $.config.list()
+    return Array.isArray(rows) ? rows : []
+  } catch {
+    return []
+  }
+}
+
+// The row of `field` owned by this plugin, or undefined. Matches the owner part of the key (before
+// `.field`) or the row's provider against the bare name, `<name>@<anything>`.
+export function findSecretRow(rows: any[], pluginName: string, field: string): any | undefined {
+  const owns = (id: unknown): boolean => typeof id === 'string' && (id === pluginName || id.startsWith(`${pluginName}@`))
+  const suffix = `.${field}`
+  const mine = rows.filter(r => typeof r?.key === 'string' && r.key.endsWith(suffix))
+  return (
+    mine.find(r => owns(r.key.slice(0, -suffix.length))) ??
+    mine.find(r => owns(r?.provider?.plugin))
+  )
+}
+
+// The message of a thrown value, with the secret removed and anything secret-looking masked.
+export function errorWhy(e: unknown, secret = ''): string {
+  let m = e instanceof Error ? e.message : typeof e === 'string' ? e : ''
+  if (secret !== '') m = m.split(secret).join('')
+  m = clean(m, 120).trim()
+  return m === '' ? 'unknown error' : m
+}
+
+// Writes one secret through $.config.set on the row found in the list. Never throws; the reason never
+// contains the value.
+export async function setSecret($: any, field: SecretField, value: string, rows?: any[]): Promise<SecretSet> {
+  const row = findSecretRow(rows ?? (await listConfigRows($)), $.plugin.name, field)
+  const label = typeof row?.label === 'string' && row.label !== '' ? row.label : field
+  if (row === undefined) return { ok: false, why: `no /config row for ${field} (is the plugin enabled?)`, locked: false, label }
+  if (row.isLocked === true) return { ok: false, why: 'locked by policy', locked: true, label }
+  try {
+    const r: any = await $.config.set({ key: row.key, value })
+    if (r?.deny !== undefined) return { ok: false, why: errorWhy(String(r.deny), value), locked: false, label }
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, why: errorWhy(e, value), locked: false, label }
+  }
+}
+
 // Sets the server. When the host changes away from a previous host, the stored ntfy topic and token
 // are cleared (they were made for the old host and must never reach the new one). If either cannot be
 // cleared, or the new server cannot be saved, the server is NOT changed and false is returned. On success the epoch moves (before the
@@ -152,14 +206,10 @@ export async function applyServer($: any, secrets: PhoneSecrets, server: string)
   const before = typeof current?.phone?.server === 'string' ? hostOf(current.phone.server) : ''
   if (before !== '' && before !== hostOf(server)) {
     let ok = true
+    const rows = await listConfigRows($)
     for (const f of ['ntfyTopic', 'ntfyToken'] as const) {
-      try {
-        const r: any = await $.config.set({ key: `${$.plugin.name}.${f}`, value: '' })
-        if (r?.deny !== undefined) ok = false
-        else secrets[f] = ''
-      } catch {
-        ok = false
-      }
+      if ((await setSecret($, f, '', rows)).ok) secrets[f] = ''
+      else ok = false
     }
     if (!ok) return false
     if ((await bumpEpoch($)) === null) return false

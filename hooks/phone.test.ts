@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { applyServer, buildPhonePayload, pendingServer, phoneConfigured, phoneWanted, sendPhone, stageServer } from './phone'
+import { applyServer, buildPhonePayload, errorWhy, findSecretRow, setSecret, pendingServer, phoneConfigured, phoneWanted, sendPhone, stageServer } from './phone'
 import { defaults } from './settings'
 
 const S = () => ({ ...defaults(), phone: { ...defaults().phone, enabled: true, server: 'https://ntfy.sh' } })
@@ -84,7 +84,7 @@ test('applyServer says false, and the server stays, when the setting cannot be s
       },
     },
     clock: { now: async () => 1 },
-    config: { set: async () => ({}) },
+    config: { list: async () => [{ key: 'p@m.ntfyTopic', value: '' }, { key: 'p@m.ntfyToken', value: '' }], set: async () => ({}) },
     plugin: { name: 'p' },
   }
   expect(await applyServer($, {}, 'https://ntfy.sh')).toBe(true)
@@ -94,4 +94,70 @@ test('applyServer says false, and the server stays, when the setting cannot be s
   expect(await applyServer($, {}, 'https://other.example')).toBe(false)
   expect((store.get('settings') as any).phone.server).toBe('https://ntfy.sh')
   expect(await pendingServer($)).toBe('https://other.example')
+})
+
+const ROWS = [
+  { key: 'theme', value: 'dark', provider: { plugin: 'engine', tier: 'core' } },
+  { key: 'other@market.ntfyTopic', value: '', provider: { plugin: 'other', tier: 'user' } },
+  { key: 'belltower@market.ntfyTopic', label: 'ntfy topic', value: '', provider: { plugin: 'belltower', tier: 'user' } },
+  { key: 'belltower@market.ntfyToken', value: '', provider: { plugin: 'belltower', tier: 'user' } },
+]
+
+test('findSecretRow finds this plugin by bare name, <name>@x or provider, never another plugin or a look-alike', () => {
+  expect(findSecretRow(ROWS, 'belltower', 'ntfyTopic')?.key).toBe('belltower@market.ntfyTopic')
+  expect(findSecretRow([{ key: 'belltower.ntfyTopic' }], 'belltower', 'ntfyTopic')?.key).toBe('belltower.ntfyTopic')
+  expect(findSecretRow([{ key: 'x.ntfyTopic', provider: { plugin: 'belltower@inline' } }], 'belltower', 'ntfyTopic')?.key).toBe('x.ntfyTopic')
+  expect(findSecretRow(ROWS, 'bell', 'ntfyTopic')).toBeUndefined()
+  expect(findSecretRow([{ key: 'belltower2@m.ntfyTopic' }], 'belltower', 'ntfyTopic')).toBeUndefined()
+  expect(findSecretRow(ROWS, 'belltower', 'telegramChatId')).toBeUndefined()
+  expect(findSecretRow([], 'belltower', 'ntfyTopic')).toBeUndefined()
+})
+
+test('setSecret writes to the listed key; a throw or a deny gives the real reason, never the value', async () => {
+  const VALUE = 'cc-' + 'a'.repeat(32)
+  const sent: any[] = []
+  let mode: 'ok' | 'throw' | 'deny' | 'listfail' = 'ok'
+  const $: any = {
+    plugin: { name: 'belltower' },
+    config: {
+      list: async () => {
+        if (mode === 'listfail') throw new Error('boom')
+        return ROWS
+      },
+      set: async (a: any) => {
+        sent.push(a)
+        if (mode === 'throw') throw new Error(`unknown key ${a.key} value ${VALUE}`)
+        if (mode === 'deny') return { deny: `only its dialog changes it (${VALUE})` }
+        return { value: a.value }
+      },
+    },
+  }
+  expect(await setSecret($, 'ntfyTopic', VALUE)).toEqual({ ok: true })
+  expect(sent[0]).toEqual({ key: 'belltower@market.ntfyTopic', value: VALUE })
+  mode = 'throw'
+  const a: any = await setSecret($, 'ntfyTopic', VALUE)
+  expect(a.ok).toBe(false)
+  expect(a.why).toContain('unknown key')
+  expect(a.why).not.toContain(VALUE)
+  expect(a.label).toBe('ntfy topic')
+  mode = 'deny'
+  const b: any = await setSecret($, 'ntfyTopic', VALUE)
+  expect(b.why).toContain('only its dialog changes it')
+  expect(b.why).not.toContain(VALUE)
+  mode = 'listfail' // no rows: nothing is written, and it says why
+  sent.length = 0
+  const c: any = await setSecret($, 'ntfyTopic', VALUE)
+  expect(c.ok).toBe(false)
+  expect(c.why).toContain('no /config row')
+  expect(sent).toHaveLength(0)
+  // clearing with '' never mangles the message (split on an empty string)
+  mode = 'throw'
+  const d: any = await setSecret($, 'ntfyTopic', '')
+  expect(d.why).toContain('unknown key')
+})
+
+test('errorWhy: an empty or odd thrown value still gives a readable reason', () => {
+  expect(errorWhy(new Error(''))).toBe('unknown error')
+  expect(errorWhy(undefined)).toBe('unknown error')
+  expect(errorWhy('plain text')).toBe('plain text')
 })

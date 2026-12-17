@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Connect phone (ntfy) failed with "error" when installed from a marketplace: the /config row key
+  is not always `belltower.<field>`. The key is now found in `$.config.list()` (every read and write
+  site), and a failure shows the real reason. If /config will not take the topic from the plugin, the
+  pane keeps it in memory (masked until Reveal) and names the row to paste it into.
+
 ## [1.0.0] - 2026-12-17
 
 First public release.
