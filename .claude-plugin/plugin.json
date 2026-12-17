@@ -1,0 +1,39 @@
+{
+  "name": "belltower",
+  "version": "1.0.0",
+  "description": "Belltower — unofficial native notifications for Claude Code on macOS. Free, local, no server; optional phone push through your own channel (off by default).",
+  "author": { "name": "Belltower contributors" },
+  "license": "Apache-2.0",
+  "keywords": ["notifications", "macos", "ntfy", "telegram", "unofficial"],
+  "network": { "hosts": ["ntfy.sh", "api.telegram.org"] },
+  "userConfig": {
+    "ntfyTopic": {
+      "type": "string",
+      "title": "ntfy topic",
+      "description": "Phone push through ntfy: the topic to publish to. Use a long, unguessable name. Leave empty to disable.",
+      "default": "",
+      "sensitive": true
+    },
+    "ntfyToken": {
+      "type": "string",
+      "title": "ntfy access token",
+      "description": "Optional. Only for protected ntfy servers.",
+      "default": "",
+      "sensitive": true
+    },
+    "telegramBotToken": {
+      "type": "string",
+      "title": "Telegram bot token",
+      "description": "Optional. Phone push through your own Telegram bot (from @BotFather).",
+      "default": "",
+      "sensitive": true
+    },
+    "telegramChatId": {
+      "type": "string",
+      "title": "Telegram chat id",
+      "description": "Optional. The chat the bot sends to.",
+      "default": "",
+      "sensitive": true
+    }
+  }
+}
