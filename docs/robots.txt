@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://pedromcj95.github.io/belltower-for-claude-code/sitemap.xml

@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Belltower: native macOS notifications for Claude Code</title>
+<meta name="description" content="Unofficial open-source Claude Code plugin: native macOS notifications that jump to your terminal tab, with optional phone push. No server, no data collected.">
+<link rel="canonical" href="https://pedromcj95.github.io/belltower-for-claude-code/">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#0f2623">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Belltower">
+<meta property="og:title" content="Belltower: native macOS notifications for Claude Code">
+<meta property="og:description" content="Leave a long Claude Code task running and get pulled back only when it matters. Open source, runs on your Mac, no server.">
+<meta property="og:url" content="https://pedromcj95.github.io/belltower-for-claude-code/">
+<meta property="og:image" content="https://pedromcj95.github.io/belltower-for-claude-code/assets/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Belltower: a macOS notification reading Needs you, from a Claude Code session.">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Belltower: native macOS notifications for Claude Code">
+<meta name="twitter:description" content="Leave a long Claude Code task running and get pulled back only when it matters. Open source, runs on your Mac, no server.">
+<meta name="twitter:image" content="https://pedromcj95.github.io/belltower-for-claude-code/assets/og-image.png">
+<meta name="twitter:image:alt" content="Belltower: a macOS notification reading Needs you, from a Claude Code session.">
+<link rel="stylesheet" href="styles.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Belltower",
+  "alternateName": "Belltower for Claude Code",
+  "description": "Unofficial, open-source Claude Code plugin that sends native macOS notifications from your Claude Code sessions, with click-to-tab, self-expiring notifications and optional phone push through ntfy or Telegram.",
+  "url": "https://pedromcj95.github.io/belltower-for-claude-code/",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "macOS",
+  "softwareVersion": "1.0.0",
+  "datePublished": "2026-12-17",
+  "inLanguage": ["en", "es"],
+  "license": "https://www.apache.org/licenses/LICENSE-2.0",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "PedroMCJ95", "url": "https://github.com/PedroMCJ95" },
+  "sameAs": ["https://github.com/PedroMCJ95/belltower-for-claude-code"]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="assets/favicon.svg" alt="" width="32" height="32">Belltower</a>
+    <nav aria-label="Sections">
+      <a href="#features">What you get</a>
+      <a href="#settings">Settings</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#faq">FAQ</a>
+      <a href="#support">Support</a>
+      <a href="https://github.com/PedroMCJ95/belltower-for-claude-code">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" id="top">
+  <div class="wrap">
+    <div>
+      <h1>Native macOS notifications for Claude Code</h1>
+      <p class="lede">Leave a long task running. Belltower pulls you back only when it matters.</p>
+      <div class="cmds">
+        <div class="cmd"><code id="c1">claude plugin marketplace add PedroMCJ95/belltower-for-claude-code</code><button class="copy" type="button" data-target="c1" hidden aria-label="Copy the marketplace command">Copy</button></div>
+        <div class="cmd"><code id="c2">claude plugin install belltower@belltower</code><button class="copy" type="button" data-target="c2" hidden aria-label="Copy the install command">Copy</button></div>
+      </div>
+      <p class="fine">Needs macOS 13 or later and Claude Code with plugin support. An independent, unofficial community project, free and open source under Apache-2.0.</p>
+      <p class="sr" id="copied" role="status" aria-live="polite"></p>
+    </div>
+
+    <div class="desk" role="img" aria-label="Illustration: a macOS notification titled with a project name and Claude Code, reading Needs you, with the buttons Go to terminal and Mute 1 hour. Below it, a terminal with three tabs, the second one selected.">
+      <div class="banner" aria-hidden="true">
+        <div class="row">
+          <div class="ico"><svg viewBox="0 0 64 64"><path d="M32 12c-8 0-13 6-13 14v8l-5 7h36l-5-7v-8c0-8-5-14-13-14z" fill="#8fd9c8"/><circle cx="32" cy="50" r="4.5" fill="#8fd9c8"/></svg></div>
+          <div>
+            <div class="t">myproject · Claude Code</div>
+            <div class="s">Needs you</div>
+            <div class="b">A permission is needed</div>
+          </div>
+          <div class="meta">now</div>
+        </div>
+        <div class="acts"><span>Go to terminal</span><span>Mute 1 hour</span></div>
+      </div>
+      <div class="tabs" aria-hidden="true">
+        <div class="bar"><span class="tab">api</span><span class="tab on">myproject</span><span class="tab">docs</span></div>
+        <div class="pane"><i>Terminal tab of that session, selected by the click</i></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band flush-top" id="features">
+  <div class="wrap split">
+    <div class="lead">
+      <h2>What you get</h2>
+      <p>A short list of events that deserve your attention, delivered as real macOS notifications, and cleaned up after themselves.</p>
+    </div>
+    <ul class="rows">
+      <li><h3>Needs you</h3><div><p>Questions and permission prompts, plus a reminder if a permission prompt sits unanswered.</p><p class="muted">A permission prompt is reported by two independent signals, so another plugin that swallows the hook cannot silence it. Best effort: a rare mismatch can give two alerts for one prompt.</p></div></li>
+      <li><h3>Finished</h3><div><p>The turn is done, only if it took long enough to matter (8 seconds by default).</p></div></li>
+      <li><h3>Milestones</h3><div><p>A push, PR, release, publish or deploy went through.</p></div></li>
+      <li><h3>Subagents and errors</h3><div><p>Subagents that finished, and errors that stopped the session.</p></div></li>
+      <li><h3>Click to jump</h3><div><p>The notification takes you to the exact Terminal or iTerm2 tab of that session.</p></div></li>
+      <li><h3>Self-cleaning</h3><div><p>Notifications expire on their own (30 minutes by default), vanish when you return to the session, and only the latest progress note per session is kept. Notification Center stays clean.</p></div></li>
+      <li><h3>Mute and quiet hours</h3><div><p>Mute for up to 24 hours with <code>/belltower mute</code>. Quiet hours let only questions and errors through, silently.</p></div></li>
+      <li><h3>Settings pane</h3><div><p><code>/belltower settings</code> opens a pane beside the chat with level, event switches, mute, quiet hours, expiry, language and the phone connection.</p></div></li>
+      <li><h3>Phone push</h3><div><p>Optional, through ntfy or Telegram. Off by default, with no server preselected: you bring your own channel.</p></div></li>
+      <li><h3>Your language</h3><div><p>English and Spanish.</p></div></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band on-night" id="settings" aria-labelledby="settings-h">
+  <div class="wrap split split-wide">
+    <div class="term" role="img" aria-label="Illustration of the settings pane that /belltower settings opens, with the default values: status, local options and phone.">
+      <div class="chrome" aria-hidden="true"><span>/belltower settings</span><span>Notification settings</span></div>
+      <div class="body" aria-hidden="true">
+        <div>
+          <p class="ln"><b>Status</b></p>
+          <p class="ln">Level: all</p>
+          <p class="ln">Not muted</p>
+          <p class="ln">Quiet hours off</p>
+          <p class="ln">Phone: off</p>
+          <p class="ln">Expire: 30 min</p>
+          <p class="ln">Helper app: found</p>
+          <p class="ln">Language: en</p>
+          <p class="ln">Notification permission: authorized</p>
+          <div class="btns"><span>Remove helper app</span><span>Refresh</span></div>
+        </div>
+        <div>
+          <p class="ln"><b>This Mac</b></p>
+          <p class="ln dim">Level</p>
+          <div class="btns"><span class="on">● all</span><span>○ important</span><span>○ off</span></div>
+          <p class="ln dim">Events</p>
+          <div class="btns"><span class="on">● progress</span><span class="on">● milestone</span><span class="on">● question</span><span class="on">● done</span><span class="on">● error</span><span class="on">● agent</span><span class="on">● reminder</span></div>
+          <p class="ln dim">Mute</p>
+          <div class="btns"><span>30 min</span><span>1 hour</span><span>unmute</span></div>
+          <p class="ln dim">Quiet hours</p>
+          <div class="btns"><span>○ quiet hours</span><span>22:00-08:00 » next preset</span></div>
+          <p class="ln dim">Expire</p>
+          <div class="btns"><span>30 min</span><span class="on">● clear when I return</span><span class="on">● replace progress</span></div>
+          <p class="ln dim">Other</p>
+          <div class="btns"><span>language: en</span><span>○ hide project name</span><span>Send test notification</span><span>Clear this session's notifications</span></div>
+        </div>
+        <div>
+          <p class="ln"><b>Phone</b></p>
+          <div class="btns"><span>○ phone push</span><span>channel: ntfy</span><span>content: type only</span><span>Send phone test</span></div>
+          <p class="ln gap">Phone push has no server yet. Belltower runs none and receives nothing: pick a channel you control.</p>
+          <div class="btns"><span>Use public ntfy.sh (third-party service; the topic acts as a password)</span><span>Use my own ntfy server</span></div>
+        </div>
+        <p class="ln dim">Settings are shared by all sessions. Secrets are plugin options, read when a session starts.</p>
+      </div>
+    </div>
+    <div class="pane-note">
+      <h2 id="settings-h">Everything in one pane</h2>
+      <p>This is the pane as it opens with the default settings, rebuilt here in HTML. It is not a screenshot.</p>
+      <ul>
+        <li>Quiet hours come with three presets.</li>
+        <li>Topics and tokens are shown masked, only the last 4 characters. <strong>Reveal</strong> shows the topic and the QR code for 30 seconds and then hides them again.</li>
+        <li>Sounds and the three timings are set with <code>/belltower set</code>.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="install" aria-labelledby="install-h">
+  <div class="wrap">
+    <h2 id="install-h">After the plugin is installed</h2>
+    <p class="after-h">The plugin alone already sends basic notifications through macOS. For click-to-tab, expiry and the action buttons, add the small helper app. You build it yourself from the source in the repository; no binaries are distributed.</p>
+    <ol class="steps">
+      <li>
+        <h3>Build the helper app once</h3>
+        <p>Needs the Xcode command line tools for <code>swiftc</code> (<code>xcode-select --install</code>). The script builds <code>~/Applications/Belltower.app</code>, signs it ad hoc and registers it. You can also ask Claude to "set up Belltower".</p>
+        <div class="cmds">
+          <div class="cmd"><code id="c3">git clone https://github.com/PedroMCJ95/belltower-for-claude-code.git</code><button class="copy" type="button" data-target="c3" hidden aria-label="Copy the clone command">Copy</button></div>
+          <div class="cmd"><code id="c4">cd belltower-for-claude-code &amp;&amp; ./app/install.sh</code><button class="copy" type="button" data-target="c4" hidden aria-label="Copy the install script command">Copy</button></div>
+        </div>
+      </li>
+      <li>
+        <h3>Allow notifications</h3>
+        <p>When macOS asks, click Allow. Then, in System Settings, Notifications, Belltower, choose the <strong>Alerts</strong> style so banners stay until you act and the action buttons always show.</p>
+      </li>
+      <li>
+        <h3>Allow Automation</h3>
+        <p>The first time you click <strong>Go to terminal</strong>, macOS asks to let Belltower control Terminal or iTerm2. Allow it.</p>
+      </li>
+    </ol>
+    <h3 class="sub">Terminals</h3>
+    <table class="tbl">
+      <thead><tr><th scope="col">Terminal</th><th scope="col">Click action</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Apple Terminal</th><td>Jumps to the session's tab</td></tr>
+        <tr><th scope="row">iTerm2</th><td>Jumps to the session's tab</td></tr>
+        <tr><th scope="row">VS Code terminal</th><td>Activates the app (cannot pick the tab)</td></tr>
+        <tr><th scope="row">Ghostty, Warp</th><td>Activates the app (untested)</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="band on-night" id="privacy" aria-labelledby="privacy-h">
+  <div class="wrap split">
+    <div class="lead">
+      <h2 id="privacy-h">Nothing leaves your Mac unless you turn on phone push</h2>
+      <p>Belltower has no server, no account, no telemetry and no analytics. The author receives no data.</p>
+    </div>
+    <div>
+      <ul class="facts">
+        <li>It runs locally. By default no network call is made.</li>
+        <li>Phone push is off by default. If you enable it, you choose the channel: your own ntfy server, ntfy.sh (run by ntfy LLC), or a Telegram bot you create yourself. Only the events you select are sent.</li>
+        <li>The default phone message is type only, such as "Claude Code - Finished", with no project name and no text. The "summary" mode sends project names and cleaned text to the service you picked.</li>
+        <li>Text is cleaned before it is shown or sent: secrets masked, URLs reduced to the host, home paths shortened. This is best effort and does not guarantee that nothing sensitive is ever shown or sent.</li>
+        <li>Messages are not end-to-end encrypted by this project. A ntfy topic works like a password: whoever knows it can read your notifications and send you fake ones.</li>
+      </ul>
+      <div class="disk">
+        <p>On your Mac it keeps a mute time and an events-only log (never message text) at <code>~/Library/Application Support/Belltower/mute-until</code> and <code>~/Library/Logs/Belltower.log</code>, plus one small state file per interactive session under <code>~/Library/Application Support/Belltower/sessions/</code> with no response text and no project name. <code>./app/install.sh --uninstall</code> deletes the app, its folder and the log.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="faq" aria-labelledby="faq-h">
+  <div class="wrap">
+    <h2 id="faq-h">Questions</h2>
+    <div class="faq">
+      <details><summary>Is Belltower made by Anthropic?</summary><div><p>No. It is an independent, unofficial community project. It is not made, endorsed or supported by Anthropic or Apple.</p></div></details>
+      <details><summary>What do I need to run it?</summary><div><p>macOS 13 or later, and Claude Code with plugin support. To build the helper app you also need the Xcode command line tools.</p></div></details>
+      <details><summary>Does it work without the helper app?</summary><div><p>Yes, with basic notifications through macOS. Without the app there is no click-to-tab, no expiry and no actions, and progress notes are not posted at all.</p></div></details>
+      <details><summary>Does anything leave my Mac?</summary><div><p>Not by default. The only network calls happen if you enable phone push and choose a channel, and only for the events you select.</p></div></details>
+      <details><summary>How do I mute it?</summary><div><p>Type <code>/belltower mute 1h</code> (also <code>30m</code>, <code>2h</code> or <code>tomorrow</code>), or press <strong>Mute 1 hour</strong> on a notification. A mute never lasts more than 24 hours. <code>/belltower unmute</code> ends it.</p></div></details>
+      <details><summary>Why do some words show as three dots?</summary><div><p>Any unbroken run of 32 or more letters, digits, underscores or dashes (a commit hash, a UUID) is hidden on purpose, because the cleaner cannot tell a harmless id from a secret. Expect banners such as "Committed ••• on main".</p></div></details>
+      <details><summary>I get no banners. What should I check?</summary><div><p>Focus modes (Do Not Disturb hide banners), that the style is Alerts or Banners, that <code>/belltower</code> does not show muted or off, and quiet hours. <code>/belltower test</code> sends a test notification.</p></div></details>
+      <details><summary>How do I uninstall it?</summary><div><p>Run <code>./app/install.sh --uninstall</code> to remove the app and its data, then remove the plugin with <code>/plugin</code>.</p></div></details>
+    </div>
+  </div>
+</section>
+
+<section class="band on-night support" id="support" aria-labelledby="support-h">
+  <div class="wrap">
+    <div class="split">
+      <div>
+        <h2 id="support-h">Support the project</h2>
+        <p class="after-h">Belltower is free and licensed under Apache-2.0. There is no company behind it, no ads and no tracking. If it saves you interrupted afternoons, you can help pay for the time it takes to maintain it.</p>
+      </div>
+      <div>
+        <a class="donate" id="donate-link" href="#donate" data-pending="true" aria-describedby="donate-note">Donate</a>
+        <p class="pending-note" id="donate-note">The donation page is not set up yet.</p>
+      </div>
+    </div>
+    <p class="planned"><strong>Planned, no commitment:</strong> a menu bar app, a widget, and a companion for other devices. None of these exist yet.</p>
+  </div>
+</section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="links">
+      <a href="https://github.com/PedroMCJ95/belltower-for-claude-code">GitHub repository</a>
+      <a href="https://github.com/PedroMCJ95/belltower-for-claude-code/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache-2.0</a>
+    </div>
+    <p>Belltower is licensed under Apache-2.0 and provided free of charge, "AS IS", without warranty. Not affiliated with Anthropic.</p>
+    <p class="dim">"Claude" and "Claude Code" are trademarks of Anthropic, PBC. "Apple", "Mac" and "macOS" are trademarks of Apple Inc. "Telegram" and "ntfy" belong to their respective owners. They are used only to say what this software works with. Made by PedroMCJ95.</p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var note = document.getElementById('copied');
+  var original = '';
+  document.querySelectorAll('.copy').forEach(function (b) {
+    b.hidden = false;
+    b.addEventListener('click', function () {
+      var el = document.getElementById(b.getAttribute('data-target'));
+      var text = el.textContent;
+      function done(ok) {
+        b.textContent = ok ? 'Copied' : 'Select and copy';
+        if (note) note.textContent = ok ? 'Copied to the clipboard.' : 'Copy failed. Select the command and copy it.';
+        setTimeout(function () { b.textContent = 'Copy'; if (note) note.textContent = original; }, 2000);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+      } else { done(false); }
+    });
+  });
+})();
+</script>
+</body>
+</html>
