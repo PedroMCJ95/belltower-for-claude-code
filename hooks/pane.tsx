@@ -2,8 +2,8 @@
 // a QR code. Settings live in $.store (shared by all sessions) and are changed
 // through the same helpers as /belltower; secrets are saved with the CLI (see phone.ts saveSecrets).
 import type { Register } from 'claude-code'
-import { t } from './i18n'
-import { applyServer, bumpEpoch, clearPendingServer, effectiveFor, hostOf, pendingServer, pendingServerInfo, PENDING_TTL_MS, retieSecrets, saveSecrets, writeTopicHost, type SecretsCtx } from './phone'
+import { configureHint, t } from './i18n'
+import { applyServer, bumpEpoch, clearPendingServer, effectiveFor, hostOf, ownPluginId, pendingServer, pendingServerInfo, PENDING_TTL_MS, readBindings, retieSecrets, saveSecrets, setTopicRevoked, writeTopicHost, type SecretsCtx } from './phone'
 import { encodeQr, toHalfBlocks } from './qr'
 import { appExecutable, appInstalled, buildStatusText, installApp, readMuteFile, runCommand, syncPhoneSecrets } from './register'
 import { clean } from './sanitize'
@@ -16,7 +16,8 @@ const TTLS: readonly number[] = [0, 15, 30, 60, 240]
 
 // secrets: what this session loaded (options) plus what it saved since. unsaved: a topic made here that the
 // CLI could not store; it lives in memory only until the person runs /plugin configure.
-export type PaneCtx = { S: any } & SecretsCtx
+// connecting: a Connect is running (a second press is ignored).
+export type PaneCtx = { S: any; connecting?: boolean } & SecretsCtx
 type UiState = { reveal: boolean; revealAt: number; note: string; perm: string }
 const REVEAL_MS = 30_000 // the topic and the QR hide themselves after this long
 
@@ -120,7 +121,25 @@ async function checkPermission($: any, ctx: PaneCtx): Promise<string> {
   }
 }
 
+// This plugin's full id (name@marketplace): looked up once per session (a failed look is kept as null so a
+// broken `claude` is not retried on every redraw; Connect looks again and fills it in when it works).
+async function pluginIdOf($: any, ctx: PaneCtx): Promise<string | null> {
+  if (ctx.pluginId === undefined) ctx.pluginId = await ownPluginId($)
+  return ctx.pluginId
+}
+
 async function connectPhone($: any, ctx: PaneCtx): Promise<string> {
+  // Checked and set before any await, so two quick presses cannot both start a flow.
+  if (ctx.connecting === true) return t((await loadSettings($)).language, 'connectBusy')
+  ctx.connecting = true
+  try {
+    return await connectPhoneNow($, ctx)
+  } finally {
+    ctx.connecting = false
+  }
+}
+
+async function connectPhoneNow($: any, ctx: PaneCtx): Promise<string> {
   const st = await loadSettings($)
   const l = st.language
   if (st.phone.server === '') return t(l, 'serverFirst')
@@ -131,6 +150,7 @@ async function connectPhone($: any, ctx: PaneCtx): Promise<string> {
   if (n === null) return t(l, 'connectFail', { why: t(l, 'whyEpoch') })
   ctx.epoch = n
   const r = await saveSecrets($, { ntfyTopic: topic })
+  if (r.id !== null) ctx.pluginId = r.id
   // A session that started while the save ran loaded the old topic: move the epoch again so it drops it too.
   const n2 = await bumpEpoch($)
   if (n2 !== null) ctx.epoch = n2
@@ -142,15 +162,18 @@ async function connectPhone($: any, ctx: PaneCtx): Promise<string> {
     if (await writeTopicHost($, host)) delete ctx.topicHost
     else ctx.topicHost = host
     ctx.unsaved = false
+    await setTopicRevoked($, false)
     await revealNow($)
     return t(l, 'connected')
   }
-  // Not stored: this session uses it from memory (tied to this host); the stored topic and host stay as
-  // they were, so a restart goes back to the stored topic until the person saves this one.
+  // Not stored: this session uses it from memory (tied to this host). The topic still stored may be the one
+  // that leaked, so it is marked revoked: no other session, and no restart, uses it until the person pastes
+  // the new one and presses the button (the stored host stays as it was).
   ctx.topicHost = host
   ctx.unsaved = true
+  const revoked = await setTopicRevoked($, true)
   await patchUi($, { reveal: false, revealAt: 0 })
-  return t(l, 'connectManual', { why: r.why, label: r.label, cmd: `/plugin configure ${r.id ?? 'belltower'}` })
+  return t(l, 'connectManual', { why: r.why, label: r.label, cmd: configureHint(l, r.id ?? ctx.pluginId) }) + (revoked ? '' : ` ${t(l, 'revokeFail')}`)
 }
 
 // Opens the pane; false where no surface places panes (the caller then answers with text).
@@ -198,6 +221,7 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
     const status = (await buildStatusText($, s, now, home, await readMuteFile($, ctx.S, now))).split('\n').slice(0, -1)
     const sec = ctx.secrets
     const eff = await effectiveFor($, ctx, s)
+    const revoked = (await readBindings($)).revoked === true
     const cmd = (args: string): (() => Promise<void>) => () => act($, () => runCommand($, ctx, args, true))
     const set = (patch: any): (() => Promise<void>) => () => act($, async () => void (await patchSettings($, patch)))
 
@@ -232,6 +256,9 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
     const topic = eff.ntfyTopic ?? ''
     const staleTopic = !!sec.ntfyTopic && topic === ''
     const staleToken = !!sec.ntfyToken && !eff.ntfyToken
+    // The plugin's full id is looked up (one `claude plugin list`, once) only when a hint that names it is drawn.
+    const needsCfg = s.phone.channel === 'telegram' || (s.phone.channel === 'ntfy' && ((ctx.unsaved === true && topic !== '') || (staleTopic && revoked)))
+    const cfg = needsCfg ? configureHint(l, await pluginIdOf($, ctx)) : ''
     const urls = subscribeUrls(s.phone.server, topic)
     const qr = ui.reveal && urls !== null ? encodeQr(urls.http) : null
     const phone: Item[] = [
@@ -259,8 +286,10 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
       }) },
       { key: 'server-cancel', label: t(l, 'btnCancelServer'), press: () => act($, async () => { await clearPendingServer($); return t(l, 'serverCancelled') }) },
     ]
+    // Only what the pane shows as ignored is tied to this host (a token made for another server is never tied by a topic button).
+    const what = t(l, staleTopic && staleToken ? 'whatBoth' : staleTopic ? 'whatTopic' : 'whatToken')
     const retie: Item[] = [
-      { key: 'phone-retie', label: t(l, 'btnRetie', { h: hostOf(s.phone.server) }), press: () => act($, async () => ((await retieSecrets($, ctx, s.phone.server)) ? t(l, 'retied', { h: hostOf(s.phone.server) }) : t(l, 'serverApplyFail'))) },
+      { key: 'phone-retie', label: t(l, 'btnRetie', { what, h: hostOf(s.phone.server) }), press: () => act($, async () => ((await retieSecrets($, ctx, s.phone.server, { topic: staleTopic, token: staleToken })) ? t(l, 'retied', { what, h: hostOf(s.phone.server) }) : t(l, 'serverApplyFail'))) },
     ]
     const ntfy: Item[] = [
       { key: 'phone-connect', label: t(l, topic === '' ? 'btnConnect' : 'btnReconnect'), press: () => act($, () => connectPhone($, ctx)) },
@@ -326,8 +355,8 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
               {row(Box, Button, serverChange)}
               <Text>{topic === '' ? t(l, 'topicNone') : t(l, 'topicLine', { v: ui.reveal ? topic : maskSecret(topic) })}</Text>
               {row(Box, Button, ntfy)}
-              {ctx.unsaved === true && topic !== '' && <Text>{t(l, 'topicManualHint', { cmd: '/plugin configure belltower' })}</Text>}
-              {staleTopic && <Text>{t(l, 'topicStale')}</Text>}
+              {ctx.unsaved === true && topic !== '' && <Text>{t(l, 'topicManualHint', { cmd: cfg })}</Text>}
+              {staleTopic && <Text>{revoked ? t(l, 'topicRevoked', { cmd: cfg }) : t(l, 'topicStale')}</Text>}
               {staleToken && <Text>{t(l, 'tokenStale')}</Text>}
               {(staleTopic || staleToken) && row(Box, Button, retie)}
               {topic === '' && !staleTopic && ctx.dropped === true && <Text>{t(l, 'topicElsewhere')}</Text>}
@@ -350,7 +379,7 @@ export function registerPane(on: Parameters<Register>[0], ctx: PaneCtx): void {
             <Box flexDirection="column">
               <Text>{t(l, 'tgToken', { v: sec.telegramBotToken ? t(l, 'isSet', { v: maskSecret(sec.telegramBotToken) }) : t(l, 'isNotSet') })}</Text>
               <Text>{t(l, 'tgChat', { v: sec.telegramChatId ? t(l, 'isSet', { v: maskSecret(sec.telegramChatId) }) : t(l, 'isNotSet') })}</Text>
-              <Text dimColor>{t(l, 'tgHow')}</Text>
+              <Text dimColor>{t(l, 'tgHow', { cmd: cfg })}</Text>
             </Box>
           )}
         </Box>

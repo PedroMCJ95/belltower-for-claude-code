@@ -12,7 +12,7 @@ running and get pulled back only when it matters.
 
 ## What it does
 
-- **Needs you**: questions, permission prompts, and a reminder if a permission prompt sits unanswered.
+- **Needs you**: questions, permission prompts, and a reminder if a permission prompt sits unanswered. A permission prompt is reported by two independent signals (Claude Code's `Notification` hook and the session's own "waiting on a permission prompt" state), so another plugin that swallows the hook cannot silence it. The two are matched so that one prompt normally gives one alert, but this is best effort: the backup only exists when the session reports "waiting" on a permission prompt (it may report busy while background agents run), and a rare mismatch can still give two alerts for one prompt.
 - **Finished**: the turn is done (only if it took long enough to matter).
 - **Milestones**: a push, PR, release, publish or deploy went through.
 - **Subagents** finished, and **errors** that stopped the session.
@@ -105,7 +105,7 @@ Secrets (topic, tokens) are shown masked, only the last 4 characters. **Reveal**
 
 Not in the pane: sounds and the three timings are changed with `/belltower set ...`; custom quiet-hour
 times, `milestones` and `extraMilestones` have no control yet (the defaults apply). Tokens and Telegram
-values are plugin options you set with `/plugin configure belltower@belltower` (they have no `/config` row).
+values are plugin options you set with `/plugin configure belltower@belltower` (they have no `/config` row). The id is `<name>@<marketplace>`; `claude plugin list` shows yours, and the bare name `belltower` is rejected.
 
 ## Settings reference
 
@@ -134,13 +134,21 @@ Stored by the plugin (cross-session). Values outside the allowed range fall back
 | `phone.content` | `type` | `type` = only "Claude Code - <event>"; `summary` = project and cleaned text |
 | `phone.events` | question, done, error | Which events go to the phone |
 
-Secrets are plugin options kept in secure storage, not in the settings above: `ntfyTopic`,
-`ntfyToken` (optional), `telegramBotToken`, `telegramChatId`. Because they are sensitive they have no
-`/config` row: a session reads them once, when it starts. Connect phone writes the topic with
-`claude plugin configure <id> --values-stdin` (the value goes on stdin, never in a command line); the session
-that did it uses it at once and the other open sessions after a restart. If that command cannot run, the topic
-is kept in memory for the session and the pane tells you to run `/plugin configure belltower@belltower` and paste it.
-A stored secret cannot be cleared by the plugin: to remove all of them run `claude plugin uninstall belltower@belltower`.
+Secrets are plugin options, kept by Claude Code's plugin option storage (the plugin does not choose where), not in
+the settings above: `ntfyTopic`, `ntfyToken` (optional), `telegramBotToken`, `telegramChatId`. Because they are
+sensitive they have no `/config` row: a session reads them once, when it starts. Connect phone looks up the plugin's
+full id with `claude plugin list --json` and writes the topic with `claude plugin configure <id> --values-stdin`
+(the value goes on stdin, never in a command line). Both run the `claude` command found on your `PATH`, like any other
+tool you run: a `claude` earlier on the PATH than the real one would receive the new topic, so keep your PATH as you
+expect it. The session that saved the topic uses it at once and the other open sessions after a restart.
+If the commands cannot run, the topic is kept in memory for the session and the pane says why (for example "could not
+run claude (it must be on the PATH)") and which command to run: `/plugin configure <id>` with the plugin's full id, or,
+when the id cannot be found, the form `/plugin configure <name>@<marketplace>` (the id is listed by `claude plugin list`;
+from a shell, with the JSON on stdin: `printf '{"ntfyTopic":"..."}' | claude plugin configure <name>@<marketplace> --values-stdin`). The topic that was stored before may be the one
+that leaked, so it is then ignored by every other session and after a restart until you paste the new topic, restart and press
+**Use the saved topic with <server>** in the pane. A stored secret cannot be cleared by the plugin: uninstalling the plugin
+(`claude plugin uninstall belltower@belltower`) drops them (seen on Claude Code 2.1.351: after reinstalling, the options show as not set); check afterwards with
+`claude plugin configure belltower@belltower --json`.
 
 ## Phone setup
 
@@ -184,7 +192,7 @@ Prefer `phone.content: type` (the default): the message is only "Claude Code - N
   credentials inside URLs of any scheme, and long random strings masked, home paths shortened to `~/`).
   This is a best effort and does not guarantee that nothing sensitive is ever shown or sent.
 - Long identifiers are hidden on purpose: any unbroken run of 32 or more letters, digits, `_` or `-` (a commit hash, a UUID, a long function or file name) and any run of 24 or more that contains a digit is shown as `•••`. The cleaner cannot tell a harmless id from a secret, so it errs on the side of hiding; expect some banners such as "Committed ••• on main".
-- Secrets live in the plugin's secure option storage; the code is written not to log them or put them in error
+- Secrets live in Claude Code's plugin option storage; the code is written not to log them or put them in error
   text, and tests check that, but that is not a guarantee.
 - The helper app posts notifications and, on click, focuses a terminal tab. It writes the mute time to
   `~/Library/Application Support/Belltower/mute-until` and a log (events only, never message text) to
@@ -216,8 +224,10 @@ Prefer `phone.content: type` (the default): the message is only "Claude Code - N
   `/belltower` does not show `muted` or `off`, and quiet hours.
 - **Click does not switch tab**: allow Belltower under Privacy & Security > Automation.
 - **Check the app**: `~/Applications/Belltower.app/Contents/MacOS/belltower --check` prints the permission state.
-- **Phone test says not configured**: enable phone push, choose a server (`/belltower phone server`), and set the topic or the Telegram bot. A topic or token saved for another server is ignored (the pane says so): press **Connect phone** again. A secret set while a session was open reaches it only after a restart.
-- **Remove every stored secret**: they cannot be cleared from inside the plugin; run `claude plugin uninstall belltower@belltower` (then install it again if you want it back).
+- **Phone test says not configured**: enable phone push, choose a server (`/belltower phone server`), and set the topic or the Telegram bot. A topic or token saved for another server is ignored (the pane says so): press **Connect phone** again. A secret set while a session was open reaches it only after a restart. If the pane or `/belltower phone test` says "Topic changed in another session; restart Claude Code to use it here.", another session saved a new topic: restart this one.
+- **A permission prompt gave no "Needs you" alert**: another plugin's hook can run before Belltower's `Notification` hook and skip it (Claude Code then prints "its classic.Notification hook was skipped"). Belltower also listens to the session's own "waiting on a permission prompt" state, which alerts about 1.5 seconds later with a generic text (not the prompt's own); if even that does not show, check Focus modes, the level, mute and the `question` event switch. The one case not covered is a plugin that also bypasses that state event, which is not known to exist.
+- **Remove every stored secret**: they cannot be cleared from inside the plugin; uninstalling it with `claude plugin uninstall belltower@belltower` removes them (seen on Claude Code 2.1.351; check with `claude plugin configure belltower@belltower --json`), then install it again if you want it back.
+- **"could not run claude (it must be on the PATH)"**: the plugin runs `claude` through your `PATH` to save the topic. Start Claude Code from a shell where `claude` resolves, or set the topic by hand as the pane explains.
 - **Uninstall**: `./app/install.sh --uninstall` removes the app and its data. Then remove the plugin with `/plugin`.
 
 ## Roadmap

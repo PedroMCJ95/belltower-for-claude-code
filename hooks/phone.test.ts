@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
-import { applyServer, buildPhonePayload, effectiveFor, errorWhy, ownPluginId, pendingServer, phoneConfigured, phoneWanted, saveSecrets, sendPhone, stageServer } from './phone'
+import { applyServer, buildPhonePayload, effectiveFor, errorWhy, lookupPluginId, ownPluginId, pendingServer, phoneConfigured, phoneWanted, retieSecrets, saveSecrets, sendPhone, stageServer } from './phone'
+import { configureHint } from './i18n'
 import { defaults } from './settings'
 
 const S = () => ({ ...defaults(), phone: { ...defaults().phone, enabled: true, server: 'https://ntfy.sh' } })
@@ -230,4 +231,76 @@ test('errorWhy: an empty or odd thrown value still gives a readable reason; ever
   expect(errorWhy(undefined)).toBe('unknown error')
   expect(errorWhy('plain text')).toBe('plain text')
   expect(errorWhy(new Error('a first-secret-1 b second-secret-2 c'), 'first-secret-1', 'second-secret-2', '')).toBe('a b c')
+})
+
+test('ownPluginId: an exact installPath beats a containing folder; a containing folder counts only alone and with this plugin\'s own name', async () => {
+  const list = (...x: object[]) => fakeCli({ list: JSON.stringify(x) })
+  // another plugin whose folder contains this one is never chosen when an exact entry exists, whatever the order
+  expect(await ownPluginId(list({ id: 'wrapper@m', installPath: '/c/belltower' }, { id: 'belltower@belltower', installPath: ROOT }).$)).toBe('belltower@belltower')
+  // no exact entry: one containing folder with a foreign name is refused
+  expect(await ownPluginId(list({ id: 'wrapper@m', installPath: '/c/belltower' }).$)).toBe(null)
+  // one containing folder with this plugin's name is accepted
+  expect(await ownPluginId(list({ id: 'belltower@m', installPath: '/c/belltower' }).$)).toBe('belltower@m')
+  // two candidates: ambiguous, so none
+  expect(await ownPluginId(list({ id: 'belltower@m', installPath: '/c/belltower' }, { id: 'belltower@n', installPath: '/c/belltower/belltower' }).$)).toBe(null)
+  // two exact entries for one folder: the one with this plugin's name
+  expect(await ownPluginId(list({ id: 'other@m', installPath: ROOT }, { id: 'belltower@m', installPath: ROOT }).$)).toBe('belltower@m')
+  // an exact entry that carries another plugin's name is refused too, alone or with others
+  expect(await ownPluginId(list({ id: 'other@m', installPath: ROOT }).$)).toBe(null)
+  expect(await ownPluginId(list({ id: 'other@m', installPath: ROOT }, { id: 'third@m', installPath: ROOT }).$)).toBe(null)
+})
+
+test('lookupPluginId says why there is no id: the CLI could not be used, or the plugin is not listed', async () => {
+  expect((await lookupPluginId(fakeCli().$)).why).toBe('ok')
+  expect(await lookupPluginId(fakeCli({ list: '[]' }).$)).toEqual({ id: null, why: 'not-listed' })
+  expect(await lookupPluginId(fakeCli({ list: () => { throw new Error('spawn claude ENOENT') } }).$)).toEqual({ id: null, why: 'cli' })
+  expect(await lookupPluginId(fakeCli({ list: () => ({ exitCode: 127, stdout: '', stderr: 'not found', isStdoutTruncated: false }) as never }).$)).toEqual({ id: null, why: 'cli' })
+  expect(await lookupPluginId(fakeCli({ list: 'not json' }).$)).toEqual({ id: null, why: 'cli' })
+})
+
+test('saveSecrets: when claude cannot be started the reason says so (it must be on the PATH); a missing entry says it is not listed', async () => {
+  const dead: any = await saveSecrets(fakeCli({ list: () => { throw new Error('spawn claude ENOENT') } }).$, { ntfyTopic: VALUE })
+  expect(dead.why).toContain('could not run claude')
+  expect(dead.why).toContain('PATH')
+  const none: any = await saveSecrets(fakeCli({ list: '[]' }).$, { ntfyTopic: VALUE })
+  expect(none.why).toContain('not in the installed list')
+  expect(none.why).not.toContain('PATH')
+})
+
+test('configureHint: the full id when known; otherwise the form, where to find it and the shell command (en and es), never the bare name', () => {
+  expect(configureHint('en', 'belltower@belltower')).toBe('/plugin configure belltower@belltower')
+  for (const l of ['en', 'es'] as const) {
+    const h = configureHint(l, null)
+    expect(h).toContain('/plugin configure <name>@<marketplace>')
+    expect(h).toContain('claude plugin list')
+    expect(h).toContain('claude plugin configure <name>@<marketplace> --values-stdin')
+    expect(h).not.toMatch(/configure belltower(?!@)/)
+  }
+})
+
+// ---- a stored topic that may have leaked (a failed save) ---------------------------
+function memoryStore() {
+  const m = new Map<string, unknown>()
+  const $: any = {
+    store: { get: async (k: string) => m.get(k), set: async (k: string, v: unknown) => void m.set(k, v) },
+    clock: { now: async () => 1000 },
+  }
+  return { m, $ }
+}
+
+test('a revoked stored topic is ignored, except the unsaved one this session made; tying the topic lifts it, tying only the token does not', async () => {
+  const { m, $ } = memoryStore()
+  const s = S()
+  m.set('topic-revoked', '1')
+  expect((await effectiveFor($, { secrets: { ntfyTopic: 'old-topic', ntfyToken: 'tk_aaaa' } }, s)).ntfyTopic).toBe('')
+  expect((await effectiveFor($, { secrets: { ntfyTopic: 'old-topic' }, unsaved: true }, s)).ntfyTopic).toBe('old-topic')
+  const ctx: any = { secrets: { ntfyTopic: 'old-topic' } }
+  expect(await retieSecrets($, ctx, 'https://ntfy.sh', { topic: false, token: true })).toBe(true)
+  expect(m.get('topic-revoked')).toBe('1')
+  expect(m.has('topic-host')).toBe(false)
+  expect(m.get('token-host')).toBe('ntfy.sh')
+  expect(await retieSecrets($, ctx, 'https://ntfy.sh', { topic: true, token: false })).toBe(true)
+  expect(m.get('topic-revoked')).toBe('')
+  expect(m.get('topic-host')).toBe('ntfy.sh')
+  expect((await effectiveFor($, ctx, s)).ntfyTopic).toBe('old-topic')
 })

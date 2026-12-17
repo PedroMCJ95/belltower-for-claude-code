@@ -7,15 +7,21 @@ const APP = `${HOME}/Applications/Belltower.app`
 const TOPIC = 'topic-' + 'z'.repeat(12)
 const OPTS = { ntfyTopic: TOPIC, ntfyToken: '', telegramBotToken: '', telegramChatId: '' }
 
-type World = { runs: string[][]; fetches: any[]; files: Map<string, string>; store: Map<string, unknown>; clock: any; app: boolean; env: Record<string, string>; release: (() => void)[] }
+type World = { runs: string[][]; fetches: any[]; files: Map<string, string>; store: Map<string, unknown>; clock: any; app: boolean; env: Record<string, string>; release: (() => void)[]; seq: string[] }
 
 function world(on: any, init: { runThrows?: boolean; toolError?: boolean; app?: boolean; settings?: object; now?: number; slowFetch?: boolean } = {}): World {
-  const w: World = { runs: [], fetches: [], files: new Map(), store: new Map(), clock: undefined, app: init.app ?? true, env: { HOME, TERM_PROGRAM: 'iTerm.app' }, release: [] }
+  const w: World = { runs: [], fetches: [], files: new Map(), store: new Map(), clock: undefined, app: init.app ?? true, env: { HOME, TERM_PROGRAM: 'iTerm.app' }, release: [], seq: [] }
   if (init.settings) w.store.set('settings', init.settings)
   w.clock = mock.clock(on, { now: init.now ?? new Date(2026, 0, 15, 12, 0).getTime() })
-  on('env.get', (_: any, e: any) => ({ value: w.env[e.name] }))
+  on('env.get', (_: any, e: any) => {
+    w.seq.push(`env:${e.name}`)
+    return { value: w.env[e.name] }
+  })
   on('session.id', () => ({ value: 'sess1' }))
-  on('store.get', (_: any, e: any) => ({ value: w.store.get(e.key) }))
+  on('store.get', (_: any, e: any) => {
+    w.seq.push(`store:${e.key}`)
+    return { value: w.store.get(e.key) }
+  })
   on('store.set', (_: any, e: any) => {
     w.store.set(e.key, e.value)
     return { value: { isSet: true, version: 1 } }
@@ -47,7 +53,7 @@ function world(on: any, init: { runThrows?: boolean; toolError?: boolean; app?: 
   on('tool.call', () => (init.toolError ? { result: { stdout: '', stderr: 'x' }, isError: true } : { result: { stdout: '', stderr: '' } }))
   on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
   on('session.append', (_: any, e: any, next: any) => next(e))
-  for (const ev of ['classic.Notification', 'agent.report', 'prompt.submit', 'turn.start', 'session.end']) on(ev as any, (_: any, e: any) => e)
+  for (const ev of ['classic.Notification', 'session.state', 'agent.report', 'prompt.submit', 'turn.start', 'session.end']) on(ev as any, (_: any, e: any) => e)
   return w
 }
 
@@ -611,4 +617,148 @@ test('a "Needs you" banner is cleared when the person answers (next tool call or
   await settle(w)
   await bash($, 'ls')
   expect(clears()).toBe(afterSubmit)
+})
+
+// ---- permission prompts: classic.Notification, with session.state as the backup ----------------
+// Another plugin's classic.Notification hook may continue with `next.to(e, ...)` and skip this plugin's, so the
+// engine's own "waiting on a permission prompt" state also alerts, after a short grace period, once.
+const waitPerm = ($: any) => $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+const goBusy = ($: any) => $.session.state({ status: 'busy' })
+
+test('permission prompt hidden from classic.Notification: the session.state backup still alerts, once, with a reminder', { options: OPTS }, async ($: any, on) => {
+  const w = world(on)
+  await start($)
+  await waitPerm($)
+  expect(heads(w)).toEqual([]) // grace period: the classic hook (with the text) gets to go first
+  await w.clock.advance(1500 + 10)
+  expect(heads(w)).toEqual(['Needs you: A permission is needed'])
+  await w.clock.advance(3 * 60_000)
+  expect(heads(w)).toEqual(['Needs you: A permission is needed', 'Needs you: Still waiting for permission (3 min)'])
+  // the next prompt is a new wait (the main conversation ran a tool in between) and alerts again
+  await goBusy($)
+  await bash($, 'ls')
+  await waitPerm($)
+  await w.clock.advance(1500 + 10)
+  expect(heads(w).length).toBe(3)
+})
+
+test('both fire, classic first: one alert, the classic one with the prompt text', { options: OPTS }, async ($: any, on) => {
+  const w = world(on)
+  await start($)
+  await waitPerm($)
+  await $.classic.Notification({ notification_type: 'permission_prompt', message: 'Allow Bash?' })
+  await w.clock.advance(1500 + 10)
+  expect(heads(w)).toEqual(['Needs you: Allow Bash?'])
+  await w.clock.advance(3 * 60_000)
+  expect(heads(w).length).toBe(2) // one reminder, not two
+})
+
+test('both fire, state first and classic late: no second alert for the same prompt', { options: OPTS }, async ($: any, on) => {
+  const w = world(on)
+  await start($)
+  await waitPerm($)
+  await w.clock.advance(1500 + 10)
+  await $.classic.Notification({ notification_type: 'permission_prompt', message: 'Allow Bash?' })
+  await settle(w)
+  expect(heads(w)).toEqual(['Needs you: A permission is needed'])
+  // once the session moves on, a classic prompt alerts as usual
+  await goBusy($)
+  await bash($, 'ls')
+  await $.classic.Notification({ notification_type: 'permission_prompt', message: 'Allow again?' })
+  await settle(w)
+  expect(heads(w)).toEqual(['Needs you: A permission is needed', 'Needs you: Allow again?'])
+})
+
+// One prompt, one alert, one phone push, one reminder: a sibling subagent's tool call or a busy/waiting flip is not
+// the person answering.
+const PHONE = { phone: { enabled: true, server: 'https://ntfy.sh', events: ['question'] } }
+const subTool = ($: any) => $.tool.call({ tool: 'Bash', command: 'ls', description: 'sub', agentId: 'sub1' })
+
+test('classic alert, a subagent tool call, then the state backup: still one alert and one push', { options: OPTS }, async ($: any, on) => {
+  const w = world(on, { settings: PHONE })
+  await start($)
+  await waitPerm($)
+  await $.classic.Notification({ notification_type: 'permission_prompt', message: 'Allow Bash?' })
+  await subTool($)
+  await w.clock.advance(1500 + 10)
+  expect(heads(w)).toEqual(['Needs you: Allow Bash?'])
+  expect(w.fetches.length).toBe(1)
+  await w.clock.advance(10 * 60_000)
+  expect(heads(w).filter(h => h.includes('Still waiting')).length).toBeLessThanOrEqual(1)
+  expect(w.fetches.length).toBeLessThanOrEqual(2)
+})
+
+test('state alert, a subagent tool call, then a late classic: no second alert, no second push', { options: OPTS }, async ($: any, on) => {
+  const w = world(on, { settings: PHONE })
+  await start($)
+  await waitPerm($)
+  await w.clock.advance(1500 + 10)
+  await subTool($)
+  await $.classic.Notification({ notification_type: 'permission_prompt', message: 'Allow Bash?' })
+  await settle(w)
+  expect(heads(w)).toEqual(['Needs you: A permission is needed'])
+  expect(w.fetches.length).toBe(1)
+})
+
+test('classic alert, then the state flips busy and back to waiting for the same prompt: one alert, one push', { options: OPTS }, async ($: any, on) => {
+  const w = world(on, { settings: PHONE })
+  await start($)
+  await $.classic.Notification({ notification_type: 'permission_prompt', message: 'Allow Bash?' })
+  await goBusy($)
+  await waitPerm($)
+  await w.clock.advance(1500 + 10)
+  expect(heads(w)).toEqual(['Needs you: Allow Bash?'])
+  expect(w.fetches.length).toBe(1)
+})
+
+test('session.state: other waits and a prompt answered within the grace period alert nothing; the phone push is not doubled', { options: OPTS }, async ($: any, on) => {
+  const w = world(on, { settings: { phone: { enabled: true, server: 'https://ntfy.sh', events: ['question'] } } })
+  await start($)
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  await $.session.state({ status: 'waiting', waitingFor: 'dialog open' })
+  await goBusy($)
+  await waitPerm($)
+  await goBusy($) // answered at once
+  await w.clock.advance(5000)
+  expect(heads(w)).toEqual([])
+  await waitPerm($)
+  await $.classic.Notification({ notification_type: 'permission_prompt', message: 'Allow Bash?' })
+  await w.clock.advance(5000)
+  expect(heads(w)).toEqual(['Needs you: Allow Bash?'])
+  expect(w.fetches.length).toBe(1)
+})
+
+test('this session\'s epoch is read first at session.start, before anything else that is awaited', { options: OPTS }, async ($: any, on) => {
+  const w = world(on)
+  await start($)
+  const i = w.seq.indexOf('store:phone-epoch')
+  expect(i).toBeGreaterThanOrEqual(0)
+  expect(i).toBeLessThan(w.seq.indexOf('env:HOME'))
+})
+
+test('phone test after another session saved a new topic says so, in English and Spanish, not the generic message', { options: OPTS }, async ($: any, on) => {
+  const w = world(on, { settings: { phone: { enabled: true, server: 'https://ntfy.sh', events: ['done'] } } })
+  await start($)
+  const run = async (args: string) => (await $.command.run({ command: 'belltower', args, origin: { kind: 'composer' }, presentation: 'text' })).text as string
+  expect(await run('phone test')).toBe('Phone test sent.')
+  w.store.set('phone-epoch', 'other-session-new-topic')
+  expect(await run('phone test')).toBe('Topic changed in another session; restart Claude Code to use it here.')
+  await run('lang es')
+  expect(await run('phone test')).toBe('Topic cambiado en otra sesion; reinicia Claude Code para usarlo aqui.')
+  expect(w.fetches.length).toBe(1)
+  // a session that never had a topic still gets the generic reason
+})
+
+test('a revoked stored topic sends nothing from a restarted session until it is tied again', { options: OPTS }, async ($: any, on) => {
+  const w = world(on, { settings: { phone: { enabled: true, server: 'https://ntfy.sh', events: ['done'] } } })
+  w.store.set('topic-revoked', '1')
+  await start($)
+  await $.turn.complete(fin('First one'))
+  await settle(w)
+  expect(w.fetches.length).toBe(0)
+  expect(posts(w).length).toBe(1) // local notifications are unaffected
+  w.store.set('topic-revoked', '')
+  await $.turn.complete(fin('Second one'))
+  await settle(w)
+  expect(w.fetches.length).toBe(1)
 })

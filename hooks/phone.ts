@@ -149,7 +149,7 @@ export async function phoneEpoch($: any): Promise<string> {
 // (`claude plugin configure <id> --values-stdin`, the value on stdin, never in argv), and the session
 // that saved one keeps it in memory (ctx.secrets) as an override until it restarts.
 export type SecretField = 'ntfyTopic' | 'ntfyToken' | 'telegramBotToken' | 'telegramChatId'
-export type SecretsCtx = { secrets: PhoneSecrets; epoch?: string; topicHost?: string; unsaved?: boolean; dropped?: boolean }
+export type SecretsCtx = { secrets: PhoneSecrets; epoch?: string; topicHost?: string; unsaved?: boolean; dropped?: boolean; pluginId?: string | null }
 export type SecretSave = { ok: true; id: string } | { ok: false; why: string; id: string | null; label: string }
 
 const FIELD_LABEL: Record<SecretField, string> = {
@@ -170,25 +170,39 @@ export function errorWhy(e: unknown, ...secrets: string[]): string {
   return m === '' ? 'unknown error' : m
 }
 
-// The full `<name>@<marketplace>` id the CLI knows this plugin by: the entry of `claude plugin list --json`
-// whose installPath is this plugin's root (or contains it). null when it cannot be told (a --plugin-dir
-// load, no `claude` on the PATH, a truncated or unreadable answer).
-export async function ownPluginId($: any): Promise<string | null> {
+// The full `<name>@<marketplace>` id the CLI knows this plugin by, from `claude plugin list --json`. The
+// `claude` command is found on the PATH (the same trust as every other tool the person runs; there is no
+// portable absolute path to it). A listing is matched by installPath: an exact match whose name is this
+// plugin's own first; a listed folder
+// that merely CONTAINS this plugin's root counts only when it is the one candidate and its name is this
+// plugin's own (another plugin's folder must never get the topic). `why` says what failed when `id` is null:
+// 'cli' (could not be run or read: no `claude` on the PATH, a failure, a truncated or odd answer) or
+// 'not-listed' (the list is fine but has no entry for this folder: a --plugin-dir load).
+export type IdLookup = { id: string | null; why: 'ok' | 'cli' | 'not-listed' }
+
+export async function lookupPluginId($: any): Promise<IdLookup> {
   try {
     const r: any = await $.process.run(['claude', 'plugin', 'list', '--json'], { timeoutMs: CLI_TIMEOUT_MS })
-    if (r?.exitCode !== 0 || r?.isStdoutTruncated === true) return null
+    if (r?.exitCode !== 0 || r?.isStdoutTruncated === true) return { id: null, why: 'cli' }
     const list: unknown = JSON.parse(String(r.stdout ?? ''))
     const root = noSlash(String($.plugin.root ?? ''))
-    if (!Array.isArray(list) || root === '') return null
-    for (const x of list as any[]) {
-      if (typeof x?.id !== 'string' || typeof x?.installPath !== 'string') continue
-      const ip = noSlash(x.installPath)
-      if (ip !== '' && (ip === root || root.startsWith(`${ip}/`)) && PLUGIN_ID_OK.test(x.id)) return x.id
-    }
-    return null
+    if (!Array.isArray(list) || root === '') return { id: null, why: 'cli' }
+    const name = String($.plugin.name ?? '')
+    const entries = (list as any[]).filter(x => typeof x?.id === 'string' && typeof x?.installPath === 'string' && PLUGIN_ID_OK.test(x.id) && noSlash(x.installPath) !== '')
+    const exact = entries.filter(x => noSlash(x.installPath) === root)
+    const own = name === '' ? undefined : exact.find(x => x.id.split('@')[0] === name)
+    if (own !== undefined) return { id: own.id, why: 'ok' }
+    if (exact.length > 0) return { id: null, why: 'not-listed' } // a foreign name on this folder is never ours
+    const inside = entries.filter(x => root.startsWith(`${noSlash(x.installPath)}/`))
+    if (inside.length === 1 && name !== '' && inside[0].id.split('@')[0] === name) return { id: inside[0].id, why: 'ok' }
+    return { id: null, why: 'not-listed' }
   } catch {
-    return null
+    return { id: null, why: 'cli' }
   }
+}
+
+export async function ownPluginId($: any): Promise<string | null> {
+  return (await lookupPluginId($)).id
 }
 
 // Stores the non-empty values in the plugin's secure options through the CLI. The values travel on stdin
@@ -199,10 +213,10 @@ export async function saveSecrets($: any, values: Partial<Record<SecretField, st
   const entries = (Object.entries(values) as [SecretField, unknown][]).filter(([, v]) => typeof v === 'string' && v !== '') as [SecretField, string][]
   const secrets = entries.map(([, v]) => v)
   const label = entries.map(([f]) => FIELD_LABEL[f]).join(', ')
-  const id = await ownPluginId($)
+  const { id, why: idWhy } = await lookupPluginId($)
   const fail = (why: string): SecretSave => ({ ok: false, why: errorWhy(why, ...secrets), id, label })
   if (entries.length === 0) return fail('nothing to save')
-  if (id === null) return fail('plugin id not found (folder load, or no claude command on the PATH)')
+  if (id === null) return fail(idWhy === 'cli' ? 'could not run claude (it must be on the PATH)' : 'this plugin is not in the installed list (a folder load?)')
   try {
     const r: any = await $.process.run(['claude', 'plugin', 'configure', id, '--values-stdin'], {
       stdin: JSON.stringify(Object.fromEntries(entries)),
@@ -224,7 +238,11 @@ export async function saveSecrets($: any, values: Partial<Record<SecretField, st
 // first time a server is chosen or changed (see applyServer).
 export const TOPIC_HOST_KEY = 'topic-host'
 export const TOKEN_HOST_KEY = 'token-host'
-export type Bindings = { topic?: string; token?: string }
+// Set when a new topic could not be stored: the one still saved may have leaked (that is why a new one was
+// asked for), so it is ignored, in every session that did not make the new one, until the person pastes
+// the new topic and presses the "use the saved topic" button (or Connect phone succeeds).
+export const REVOKED_KEY = 'topic-revoked'
+export type Bindings = { topic?: string; token?: string; revoked?: boolean }
 
 export async function readBindings($: any): Promise<Bindings> {
   const get = async (k: string): Promise<string | undefined> => {
@@ -235,7 +253,16 @@ export async function readBindings($: any): Promise<Bindings> {
       return undefined
     }
   }
-  return { topic: await get(TOPIC_HOST_KEY), token: await get(TOKEN_HOST_KEY) }
+  return { topic: await get(TOPIC_HOST_KEY), token: await get(TOKEN_HOST_KEY), revoked: (await get(REVOKED_KEY)) === '1' }
+}
+
+export async function setTopicRevoked($: any, revoked: boolean): Promise<boolean> {
+  try {
+    await $.store.set(REVOKED_KEY, revoked ? '1' : '')
+    return true
+  } catch {
+    return false
+  }
 }
 
 export async function writeTopicHost($: any, host: string): Promise<boolean> {
@@ -256,10 +283,12 @@ export function effectiveSecrets(sec: PhoneSecrets, s: Pick<Settings, 'phone'>, 
 
 // The one place that decides which secrets a send, a test or the pane may use: what the session holds
 // (options at load, or what it saved since), filtered by the server it was made for.
-export async function effectiveFor($: any, ctx: Pick<SecretsCtx, 'secrets' | 'topicHost'>, s: Pick<Settings, 'phone'>): Promise<PhoneSecrets> {
+export async function effectiveFor($: any, ctx: Pick<SecretsCtx, 'secrets' | 'topicHost' | 'unsaved'>, s: Pick<Settings, 'phone'>): Promise<PhoneSecrets> {
   const b = await readBindings($)
   if (ctx.topicHost !== undefined) b.topic = ctx.topicHost
-  return effectiveSecrets(ctx.secrets, s, b)
+  const eff = effectiveSecrets(ctx.secrets, s, b)
+  // A revoked stored topic is ignored, except the unsaved one this very session made and holds in memory.
+  return b.revoked === true && ctx.unsaved !== true ? { ...eff, ntfyTopic: '' } : eff
 }
 
 // Sets the server. Stored secrets cannot be cleared, so a host change ties the ones that were never tied
@@ -293,21 +322,28 @@ export async function applyServer($: any, ctx: Partial<SecretsCtx>, server: stri
 }
 
 // The person's decision that the secrets saved in the plugin options are for the server now in use (for
-// example a token for a protected server, or a topic pasted by hand after a host change). Ties both to this
-// host. The epoch moves first, so other open sessions drop what they loaded instead of starting to use it
-// on this host; false (nothing changed) when that or the binding cannot be written.
-export async function retieSecrets($: any, ctx: Partial<SecretsCtx>, server: string): Promise<boolean> {
+// example a token for a protected server, or a topic pasted by hand after a host change or a failed save).
+// `which` ties only what the pane showed as ignored; by default both. The epoch moves first, so other open
+// sessions drop what they loaded instead of starting to use it on this host; false (nothing changed) when
+// that or the binding cannot be written. Tying the topic also lifts a revocation.
+export async function retieSecrets($: any, ctx: Partial<SecretsCtx>, server: string, which: { topic: boolean; token: boolean } = { topic: true, token: true }): Promise<boolean> {
   const host = hostOf(server)
   if (host === '') return false
   const n = await bumpEpoch($)
   if (n === null) return false
   ctx.epoch = n
   try {
-    await $.store.set(TOPIC_HOST_KEY, host)
-    await $.store.set(TOKEN_HOST_KEY, host)
+    if (which.topic) {
+      await $.store.set(TOPIC_HOST_KEY, host)
+      await $.store.set(REVOKED_KEY, '')
+    }
+    if (which.token) await $.store.set(TOKEN_HOST_KEY, host)
   } catch {
     return false
   }
-  delete ctx.topicHost
+  if (which.topic) {
+    delete ctx.topicHost
+    ctx.unsaved = false
+  }
   return true
 }

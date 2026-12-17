@@ -17,6 +17,9 @@ const INSTALL_TIMEOUT_MS = 180_000
 const MAX_INFLIGHT = 4 // helper processes started by one session at the same time
 const MAX_REMINDERS = 3 // permission reminders waiting at the same time
 const MAX_PHONE_INFLIGHT = 4 // phone pushes of one session in flight (separate from the local helpers)
+// The native `session.state` event is the backup for a permission prompt another plugin hides from this
+// plugin's classic.Notification hook; it waits this long so the classic one (which has the prompt's text) goes first.
+const PERM_BACKUP_DELAY_MS = 1500
 // Commands that change what leaves the machine or what runs on it: only when the person asks.
 const HUMAN_ONLY = new Set(['off', 'install-app', 'uninstall-app', 'phone', 'set', 'ttl'])
 // A mute longer than this also needs the person (anyone can mute up to MUTE_MAX_MS, no more).
@@ -34,11 +37,15 @@ type Session = {
   lastText: string; lastProgress: number; lastPost: number; permToken: number; pendingQuestion: boolean
   agentSeen: Map<string, number>; muteFile: { at: number; value: number }
   inflight: number; phoneInflight: number; reminders: number; sweeping: boolean; ended: boolean
+  // permission prompt bookkeeping: who alerted for the current prompt, whether the engine says the session
+  // waits on one, and which wait the delayed backup alert belongs to
+  permBy: '' | 'classic' | 'state'; waitingPerm: boolean; waitToken: number
 }
 const fresh = (): Session => ({
   interactive: false, project: '', home: '', tty: '', term: 'other', id: '', lastText: '', lastProgress: 0, lastPost: 0,
   permToken: 0, pendingQuestion: false, agentSeen: new Map(), muteFile: { at: -Infinity, value: 0 },
   inflight: 0, phoneInflight: 0, reminders: 0, sweeping: false, ended: false,
+  permBy: '', waitingPerm: false, waitToken: 0,
 })
 type Ctx = { S: Session } & SecretsCtx
 
@@ -306,6 +313,59 @@ async function notify($: any, ctx: Ctx, kind: Kind, raw: string, opts: { reminde
   }
 }
 
+// One "Needs you" alert (and its reminder) for a permission prompt. `classic.Notification` carries the prompt's
+// text, but another plugin's hook above ours may answer with `next.to(e, ...)` and skip ours, so the native
+// `session.state` ("waiting" on a "permission prompt") backs it up. Whichever reports first alerts; the other
+// stays quiet for that same prompt (permBy is cleared by the main conversation's next tool call, turn event or
+// session end; sibling subagents' tool calls and busy/waiting flips do not clear it). Two classic notifications
+// in a row each alert, as before. The state backup only exists if the session reports "waiting" on a permission
+// prompt (it may report busy while background agents run).
+async function permissionAlert($: any, ctx: Ctx, by: 'classic' | 'state', message: string): Promise<void> {
+  const { S } = ctx
+  if (by === 'state' ? S.permBy !== '' : S.permBy === 'state') return
+  S.permBy = by
+  const s = await loadSettings($)
+  void notify($, ctx, 'question', message, { fallback: t(s.language, 'fallbackPermission') })
+  const token = ++S.permToken
+  const minutes = s.permissionReminderMinutes
+  if (S.reminders < MAX_REMINDERS) {
+    S.reminders += 1
+    void (async () => {
+      try {
+        await $.clock.sleep(minutes * 60_000)
+        if (S.permToken === token) await notify($, ctx, 'question', '', { reminder: minutes })
+      } catch {
+        // the reminder is optional
+      } finally {
+        S.reminders -= 1
+      }
+    })()
+  }
+}
+
+// The engine's own word that the session waits on a permission prompt: alert after a short grace period if the
+// classic hook has not (it never runs when another plugin skips it).
+function permissionWait($: any, ctx: Ctx, e: any): void {
+  const { S } = ctx
+  const waiting = e?.status === 'waiting' && e?.waitingFor === 'permission prompt'
+  if (!waiting) {
+    S.waitingPerm = false
+    S.waitToken += 1 // the pending backup is moot; permBy stays until a main-thread event (see touch)
+    return
+  }
+  if (S.waitingPerm) return
+  S.waitingPerm = true
+  const mine = ++S.waitToken
+  void (async () => {
+    try {
+      await $.clock.sleep(PERM_BACKUP_DELAY_MS)
+      if (S.waitingPerm && S.waitToken === mine) await permissionAlert($, ctx, 'state', '')
+    } catch {
+      // the backup is optional
+    }
+  })()
+}
+
 function clearGroup($: any, S: Session): Promise<boolean> {
   return runApp($, S, ['--clear-group', S.id || 'claude'])
 }
@@ -399,6 +459,8 @@ export async function runCommand($: any, ctx: Ctx, rawArgs: string, human: boole
     const payload = buildPhonePayload('question', l, { ...s, phone: { ...s.phone, content: 'type' } }, '', '')
     await syncPhoneSecrets($, ctx)
     const sec = await effectiveFor($, ctx, s)
+    // This session dropped its topic because another session saved a new one: say that, not the generic "not configured".
+    if (s.phone.channel === 'ntfy' && ctx.dropped === true && !sec.ntfyTopic) return t(l, 'topicElsewhere')
     const r = await sendPhone($, { phone: { ...s.phone, enabled: true } }, sec, { ...payload, text: `${payload.text} — ${t(l, 'testPhone')}` })
     return r.ok ? t(l, 'phoneTestOk') : t(l, 'phoneTestFail', { why: t(l, `phoneWhy_${r.reason ?? 'network'}` as 'phoneWhy_network') })
   }
@@ -445,17 +507,23 @@ export const register: Register = (on, options) => {
     secrets: { ntfyTopic: str('ntfyTopic'), ntfyToken: str('ntfyToken'), telegramBotToken: str('telegramBotToken'), telegramChatId: str('telegramChatId') },
   }
   registerPane(on, ctx)
-  const touch = (): void => {
+  // Any tool call (a subagent's too) cancels a pending "still waiting" reminder. Only the main conversation's own
+  // events (its tool calls, turn start/end, session end) clear permBy: a sibling subagent's tool call, or the
+  // session state flipping busy and back, is not the person answering this prompt.
+  const touch = (mainThread = true): void => {
     S.permToken += 1
+    if (mainThread) S.permBy = '' // the person is past the previous prompt
   }
 
   on('session.start', async ($: any, e: any, next: any) => {
+    // First thing: the epoch this session's loaded secrets belong to (the later it is read, the longer the window
+    // in which another session's new topic could be taken as this session's own).
+    ctx.epoch = await phoneEpoch($)
     S.interactive = e.isInteractive === true
     S.ended = false
     S.project = String(e.cwd ?? '').split('/').filter(Boolean).pop() ?? ''
     S.home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
     S.term = TERMINALS[String((await $.env.get('TERM_PROGRAM').catch(() => undefined)) ?? '')] ?? 'other'
-    ctx.epoch = await phoneEpoch($)
     S.id = String((await $.session.id().catch(() => undefined)) ?? '').replace(/[^A-Za-z0-9_-]/g, '') || `s${Date.now().toString(36)}`
     const tty = await $.process.run(['/bin/sh', '-c', FIND_TTY], { timeoutMs: 5000 }).catch(() => undefined)
     const line = String(tty?.stdout ?? '').trim()
@@ -521,7 +589,7 @@ export const register: Register = (on, options) => {
   }).catch(pass)
 
   on('tool.call', async ($: any, e: any, next: any) => {
-    touch()
+    touch(e.agentId === undefined)
     if (e.agentId !== undefined) {
       await seen($, S, e.agentId)
       return next(e)
@@ -544,24 +612,16 @@ export const register: Register = (on, options) => {
   }).catch(pass)
 
   on('classic.Notification', async ($: any, e: any, next: any) => {
-    if (e.notification_type === 'permission_prompt') {
-      const s = await loadSettings($)
-      void notify($, ctx, 'question', String(e.message ?? ''), { fallback: t(s.language, 'fallbackPermission') })
-      const token = ++S.permToken
-      const minutes = s.permissionReminderMinutes
-      if (S.reminders < MAX_REMINDERS) {
-        S.reminders += 1
-        void (async () => {
-          try {
-            await $.clock.sleep(minutes * 60_000)
-            if (S.permToken === token) await notify($, ctx, 'question', '', { reminder: minutes })
-          } catch {
-            // the reminder is optional
-          } finally {
-            S.reminders -= 1
-          }
-        })()
-      }
+    if (e.notification_type === 'permission_prompt') await permissionAlert($, ctx, 'classic', String(e.message ?? ''))
+    return next(e)
+  }).catch(pass)
+
+  // Observe only: a backup for classic.Notification (see permissionAlert).
+  on('session.state', async ($: any, e: any, next: any) => {
+    try {
+      permissionWait($, ctx, e)
+    } catch {
+      // never disturbs the work
     }
     return next(e)
   }).catch(pass)

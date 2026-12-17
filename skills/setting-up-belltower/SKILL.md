@@ -80,13 +80,13 @@ first: prefer `phone.content = type` (sends only "Claude Code - <event>").
   anyone with it can read and spoof notifications. A protected server also needs the plugin option `ntfyToken`. The session that pressed Connect uses the new topic at once; other open sessions after a restart.
 - Telegram: bot the user creates with `@BotFather` -> `telegramBotToken`; chat id -> `telegramChatId`.
 - Enable phone push and pick the channel in the settings pane. Do not type or echo any of these values;
-  point the user to `/plugin configure belltower@belltower` (they paste it in the masked field, then restart the session) and let them enter it.
+  point the user to `/plugin configure <name>@<marketplace>` (normally `belltower@belltower`; `claude plugin list` shows the full id and the bare name is rejected). They paste it in the masked field, then restart the session; let them enter it.
 - Ask the user to type `/belltower phone test` to verify (it only runs when the person types it). If it fails, check the channel, that a server is chosen, and that the
   options are set, without printing them.
 
 ## What is stored locally
 
-- Settings: the plugin's own store (shared by all sessions). Secrets: plugin options in secure storage.
+- Settings: the plugin's own store (shared by all sessions). Secrets: plugin options in Claude Code's option storage.
 - `~/Library/Application Support/Belltower/mute-until` (mute time) and `~/Library/Logs/Belltower.log` (events only).
 - `~/Library/Application Support/Belltower/sessions/<id>.json`: status, header word, terminal, tty and a timestamp per
   interactive session. No response text, no project name. Removed when the session ends; older than 24 hours are swept

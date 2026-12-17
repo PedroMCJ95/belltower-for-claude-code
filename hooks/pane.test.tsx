@@ -16,16 +16,17 @@ const PANE = {
 
 type Cli = 'ok' | 'nolist' | 'throw' | 'badjson' | 'noid' | 'failconf' | 'throwconf' | 'silentconf'
 // cli: every `claude ...` call (argv, stdin); configures: the `plugin configure` ones.
-type World = { clock: any; store: Map<string, any>; runs: string[][]; cli: { argv: string[]; stdin: string }[]; mode: Cli; app: boolean; installExit: number; installErr: string; failSettings: boolean }
+type World = { clock: any; store: Map<string, any>; runs: string[][]; cli: { argv: string[]; stdin: string }[]; mode: Cli; app: boolean; installExit: number; installErr: string; failSettings: boolean; failRevoke: boolean }
 
 function world(on: any, init: { app?: boolean; installExit?: number; installErr?: string; mode?: Cli } = {}): World {
-  const w: World = { clock: undefined, store: new Map(), runs: [], cli: [], mode: init.mode ?? 'ok', app: init.app ?? true, installExit: init.installExit ?? 0, installErr: init.installErr ?? '', failSettings: false }
+  const w: World = { clock: undefined, store: new Map(), runs: [], cli: [], mode: init.mode ?? 'ok', app: init.app ?? true, installExit: init.installExit ?? 0, installErr: init.installErr ?? '', failSettings: false, failRevoke: false }
   w.clock = mock.clock(on, { now: NOW })
   on('env.get', (_: any, e: any) => ({ value: e.name === 'HOME' ? HOME : undefined }))
   on('session.id', () => ({ value: 'sess1' }))
   on('store.get', (_: any, e: any) => ({ value: w.store.get(e.key) }))
   on('store.set', (_: any, e: any) => {
     if (w.failSettings && e.key === 'settings') throw new Error('disk full')
+    if (w.failRevoke && e.key === 'topic-revoked') throw new Error('disk full')
     w.store.set(e.key, e.value)
     return { value: { isSet: true, version: 1 } }
   })
@@ -185,6 +186,20 @@ test('connect phone: the topic is saved through the CLI on stdin only, QR and ma
   await ui.unmount()
 })
 
+test('failconf with the revoked mark not writable: the pane warns that the old topic is not marked as ignored', async ($: any, on: any) => {
+  const w = world(on, { mode: 'failconf' })
+  w.failRevoke = true
+  await start($)
+  const ui = await mount($)
+  await ui.press({ key: 'server-public' })
+  await ui.press({ key: 'phone-connect' })
+  const all = await texts(ui)
+  expect(all).toContain('Could not store the topic in the plugin options')
+  expect(all).toContain('the old topic could not be marked as ignored')
+  expect(w.store.get('topic-revoked')).toBeUndefined()
+  await ui.unmount()
+})
+
 // When the CLI cannot be used the topic stays in memory for this session (masked until Reveal) and the pane
 // says which command and which field to use. Nothing is written to the store, the host binding is untouched.
 for (const how of ['nolist', 'throw', 'badjson', 'noid', 'failconf', 'throwconf', 'silentconf'] as const) {
@@ -197,8 +212,15 @@ for (const how of ['nolist', 'throw', 'badjson', 'noid', 'failconf', 'throwconf'
     let all = await texts(ui)
     const idKnown = how === 'failconf' || how === 'throwconf' || how === 'silentconf'
     expect(all).toContain('Could not store the topic in the plugin options')
-    expect(all).toContain(`run /plugin configure ${idKnown ? OWNER : 'belltower'}, paste it in "ntfy topic"`)
-    expect(all).toContain('a restart brings back the topic that was saved before')
+    if (idKnown) expect(all).toContain(`run /plugin configure ${OWNER}, paste it in "ntfy topic"`)
+    else {
+      // an unknown id is never replaced by the bare name (the CLI rejects it): the form and where to find the id are shown
+      expect(all).toContain('run /plugin configure <name>@<marketplace> (the full id, name@marketplace, is shown by `claude plugin list`; from a shell, e.g.: printf \'{"ntfyTopic":"..."}\' | claude plugin configure <name>@<marketplace> --values-stdin, or use /plugin configure), paste it in "ntfy topic"')
+      expect(all).toContain(how === 'noid' ? 'not in the installed list' : 'could not run claude (it must be on the PATH)')
+    }
+    expect(all).not.toMatch(/\/plugin configure belltower(?!@)/)
+    expect(all).toContain('the topic saved before is ignored')
+    expect(w.store.get('topic-revoked')).toBe('1') // the stored topic may be the one that leaked: no restart or other session uses it
     expect(all).toContain('This session uses it now')
     expect(all).not.toContain('Saved.')
     // masked until Reveal; the error text (which echoed the stdin) never shows the topic
@@ -263,8 +285,20 @@ test('telegram channel shows masked status and how to set it', async ($: any, on
   const all = await texts(ui)
   expect(all).toContain('Telegram bot token: not set')
   expect(all).toContain('Telegram chat id: not set')
-  expect(all).toContain('/plugin configure belltower')
+  expect(all).toContain(`Set both with /plugin configure ${OWNER} (Telegram bot token`)
   expect(all).not.toContain('/config')
+  await ui.unmount()
+})
+
+test('telegram hint without a known id: the form name@marketplace and where to find the id, never the bare name', async ($: any, on: any) => {
+  world(on, { mode: 'noid' })
+  await start($)
+  const ui = await mount($)
+  await ui.press({ key: 'phone-channel' })
+  const all = await texts(ui)
+  expect(all).toContain('Set both with /plugin configure <name>@<marketplace> (the full id, name@marketplace, is shown by `claude plugin list`')
+  expect(all).toContain('claude plugin configure <name>@<marketplace> --values-stdin')
+  expect(all).not.toMatch(/\/plugin configure belltower(?!@)/)
   await ui.unmount()
 })
 
@@ -363,14 +397,16 @@ test('after a host change the saved topic is ignored (stale note, no QR) until C
   // Connect rebinds only the topic: the token made for the old host is still ignored, and nothing re-ties it by itself
   expect(all).toContain('The saved ntfy access token was made for another server and is ignored.')
   expect(w.store.get('token-host')).toBe('ntfy.sh')
-  // only the person's press re-ties it (a token made for the new protected server), and the epoch moves first
+  // only the person's press re-ties it (a token made for the new protected server), and the epoch moves first;
+  // the button names only what is ignored (the token), so a topic button never ties a token made elsewhere
   const epochBefore = w.store.get('phone-epoch')
+  expect((await ui.find({ key: 'phone-retie' })).text ?? '').toContain('Use the saved token with ntfy.example')
   await ui.press({ key: 'phone-retie' })
   expect(w.store.get('token-host')).toBe('ntfy.example')
   expect(w.store.get('topic-host')).toBe('ntfy.example')
   expect(w.store.get('phone-epoch')).not.toBe(epochBefore)
   all = await texts(ui)
-  expect(all).toContain('The saved topic and token are now used with ntfy.example.')
+  expect(all).toContain('Done: the saved token will be used with ntfy.example.')
   expect(all).not.toContain('is ignored')
   expect(await ui.find({ key: 'phone-retie' })).toBeUndefined()
   await ui.unmount()
@@ -458,7 +494,8 @@ test('a topic made by another session reaches this one only after a restart: the
   await ui.press({ key: 'refresh' })
   const all = await texts(ui)
   expect(all).toContain('Topic: not set')
-  expect(all).toContain('Another session changed the topic or the server. Restart this session to use it.')
+  expect(all).toContain('Topic changed in another session; restart Claude Code to use it here.')
+  expect(all).not.toContain('phone push is off')
   expect(/[▀▄█]/.test(all)).toBe(false)
   await ui.unmount()
 })
@@ -503,5 +540,52 @@ test('Reveal hides itself after 30 seconds', async ($: any, on: any) => {
   await w.clock.advance(31_000)
   await ui.press({ key: 'refresh' })
   expect(/[▀▄█]/.test(await texts(ui))).toBe(false)
+  await ui.unmount()
+})
+
+test('two quick presses of Connect run one flow: the second is ignored with a note', async ($: any, on: any) => {
+  const w = world(on)
+  await start($)
+  const ui = await mount($)
+  await ui.press({ key: 'server-public' })
+  await Promise.all([ui.press({ key: 'phone-connect' }), ui.press({ key: 'phone-connect' })])
+  expect(configures(w)).toHaveLength(1)
+  await ui.press({ key: 'phone-connect' }) // after it finished, a press works again
+  expect(configures(w)).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('a failed save revokes the stored topic; a successful Connect lifts it again', async ($: any, on: any) => {
+  const w = world(on, { mode: 'failconf' })
+  await start($)
+  const ui = await mount($)
+  await ui.press({ key: 'server-public' })
+  await ui.press({ key: 'phone-connect' })
+  expect(w.store.get('topic-revoked')).toBe('1')
+  expect(await texts(ui)).toContain('Not saved yet')
+  w.mode = 'ok'
+  await ui.press({ key: 'phone-connect' })
+  expect(w.store.get('topic-revoked')).toBe('')
+  expect(await texts(ui)).toContain('Saved.')
+  await ui.unmount()
+})
+
+test('a revoked stored topic is ignored with its own note, and the button ties only the topic', { options: { ntfyTopic: 'cc-' + 'b'.repeat(32) } }, async ($: any, on: any) => {
+  const w = world(on)
+  w.store.set('settings', { phone: { enabled: true, channel: 'ntfy', server: 'https://ntfy.sh' } })
+  w.store.set('topic-host', 'ntfy.sh')
+  w.store.set('token-host', 'ntfy.example')
+  w.store.set('topic-revoked', '1')
+  await start($)
+  const ui = await mount($)
+  const all = await texts(ui)
+  expect(all).toContain('Topic: not set')
+  expect(all).toContain(`A new topic could not be stored, so the saved one is ignored. Paste the new topic with /plugin configure ${OWNER}`)
+  expect(all).not.toContain('made for another server')
+  expect((await ui.find({ key: 'phone-retie' })).text ?? '').toContain('Use the saved topic with ntfy.sh')
+  await ui.press({ key: 'phone-retie' })
+  expect(w.store.get('topic-revoked')).toBe('')
+  expect(w.store.get('token-host')).toBe('ntfy.example') // untouched: only the topic was tied
+  expect(await texts(ui)).not.toContain('Topic: not set') // the loaded topic is in use again
   await ui.unmount()
 })
