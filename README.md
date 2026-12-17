@@ -266,6 +266,10 @@ commercial activity.
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability privately.
 
+## Support
+
+Belltower is free and always will be. If you want to chip in, use [GitHub Sponsors](https://github.com/sponsors/PedroMCJ95): any amount, no tiers. A donation is a gift: it buys no support, features or priority.
+
 ## License
 
 [Apache-2.0](LICENSE). See [NOTICE](NOTICE) (including trademarks) and [CHANGELOG](CHANGELOG.md).
